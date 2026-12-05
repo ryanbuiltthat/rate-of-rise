@@ -223,7 +223,7 @@ label, and the reasons that fired:
 | Level | Label | Driven by | Needs the creek gauge? |
 |---|---|---|---|
 | 0 | All-clear | nothing elevated | — |
-| 1 | Advisory | NWS QPF + antecedent soil moisture | No |
+| 1 | Advisory | NWS QPF + antecedent wetness (soil or rainfall index); a large QPF alone | No |
 | 2 | Watch | upstream / on-site rain accumulation, inbound radar cells | No |
 | 3 | Warning | stage, rate-of-rise | Yes |
 | 4 | Emergency | stage near bank top | Yes |
@@ -268,7 +268,7 @@ Tier 3 threshold, instead of the 0.075 in/min it actually did. With the package'
 `critical_from_tier: 3`, that is a critical alarm-stream push for a creek doing nothing
 unusual.
 
-Four guards stop it, all in `app/features.py` and `app/tiers.py`:
+Five guards stop it, all in `app/features.py` and `app/tiers.py`:
 
 1. **The link is checked before the reading is used.** `creek_node_status_entity` is
    packet-driven — it is OFF because reports stopped arriving, not because the number
@@ -293,9 +293,20 @@ Four guards stop it, all in `app/features.py` and `app/tiers.py`:
    alone raised Tier 4 on a dry day, on the first reading after a dropout. The baseline
    therefore survives dropouts. A jump that holds for 30 minutes is believed, so a real rise
    during an outage cannot be locked out.
+5. **A rate the last hour does not back is jitter.** After a storm the node's readings scatter
+   by 0.03-0.06 ft, and one high or low reading makes a 10-minute rate of 0.05-0.09 in/min. The
+   confirm count is saturated by then, so it does not catch this. A rate raises Tier 3 only
+   when the stage is also up at least 1 in on an hour ago (`stage_change_1h_in`,
+   `WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN`). When that change cannot be measured yet (the
+   first hour after a start or a dropout) the rate stands on its own. Of the 11 one-reading
+   rate Warnings the tiers raised to 2026-12-05, this keeps the three that came with a real
+   rise (two on 2026-10-16, one on 2026-11-12 at 12:13) and drops the other 8. Two of those 8
+   were small real rises that stayed under 1 in on the hour: the 2026-11-12 07:40 pre-flood
+   pulse, with the Advisory already up, and 2026-11-30.
 
 The cost is bounded and one-sided: a Warning driven *only* by rate of rise needs a full window
-of history first (10 min after a start or reconnect) plus the confirmation. Stage, model
+of history first (10 min after a start or reconnect) plus the confirmation, and a rise slow
+enough to stay under 1 in an hour no longer earns a Warning from its rate alone. Stage, model
 probability and the NWS floors are untouched, so a creek that is genuinely high still warns
 on the first reading back — unless that reading is an impossible jump, which is exactly the
 case that must not.

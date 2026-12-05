@@ -61,23 +61,74 @@ def test_label_forward_all_calm_is_all_zero():
     assert t.label_forward(df).sum() == 0
 
 
+def _five_min(stage, ror=None, count=10.0, **cols):
+    """Rows 5 min apart, like the real fast loop, so a one-hour stage history exists."""
+    df = pd.DataFrame({"ts": TS0 + np.arange(len(stage)) * 300.0, "stage_ft": stage})
+    if ror is not None:
+        df["rate_of_rise_in_min"] = ror
+        df["rate_of_rise_sample_count"] = count
+    for k, v in cols.items():
+        df[k] = v
+    return df
+
+
+# A real rise: 1.0 ft to 1.3 ft over 90 min (2.4 in by the end of the first hour).
+RISING = list(np.linspace(1.0, 1.3, 19))
+RISING_ROR = [0.0] * 12 + [WARNING_RATE_OF_RISE_IN_MIN + 0.01] * 7
+
+
 def test_danger_now_checks_both_stage_and_rate_of_rise():
-    # A rise the creek can make between rows (the plausibility cap is 20 in), so this
-    # stays a test of the two conditions rather than of the artifact filter.
-    df = _series(3, stage=[1.5, WARNING_STAGE_FT + 0.5, 1.5],
-                    ror=[WARNING_RATE_OF_RISE_IN_MIN + 0.1, 0.0, 0.0])
-    df["rate_of_rise_sample_count"] = [10.0, 10.0, 10.0]
-    danger = t._danger_now(df)
-    assert danger.tolist() == [True, True, False]
+    stage = RISING + [1.3, 1.6, 1.9, WARNING_STAGE_FT + 0.1]
+    ror = RISING_ROR + [0.0] * 4
+    danger = t._danger_now(_five_min(stage, ror))
+    assert danger.tolist() == [False] * 12 + [True] * 7 + [False] * 3 + [True]
 
 
 def test_a_rate_without_a_confirmed_sample_count_is_not_evidence_of_danger():
     """The 2026-09-13 11:41 reconnect spike (0.177 in/min) predates the sample-count
     guard, so its row carries no count — and it was half of every positive label the
     September models trained on. Tiers still trust a count-less rate; labels must not."""
-    df = _series(4, stage=[0.9] * 4, ror=[0.177, 0.177, 0.177, 0.177])
-    df["rate_of_rise_sample_count"] = [np.nan, 0.0, 1.0, 2.0]
-    assert t._danger_now(df).tolist() == [False, False, False, True]
+    count = [10.0] * 15 + [np.nan, 0.0, 1.0, 2.0]
+    df = _five_min(RISING, [0.177] * 19, count=count)
+    assert t._danger_now(df).tolist()[15:] == [False, False, False, True]
+
+
+def test_a_lone_rate_spike_on_a_steady_creek_is_not_danger():
+    """2026-11-23 15:05 and 11-28 01:51: one jittery reading made a 'confirmed' 0.05-0.07
+    in/min rate while the creek was steady, and each made 35 rows of positive labels —
+    most of the held-out positives every nightly retrain since 11/28 was scored on."""
+    stage = [1.38] * 14 + [1.421] + [1.38] * 3
+    ror = [0.0] * 14 + [0.07] + [0.0] * 3
+    assert not t._danger_now(_five_min(stage, ror)).any()
+
+
+def test_the_hourly_change_is_measured_from_readings_the_creek_node_vouched_for():
+    """An offline reading an hour ago (here a stale 0.5 ft) must not back a jitter rate:
+    the change is taken from the accepted stage, as FeatureBuilder does live."""
+    stage = [1.38, 1.38, 0.5] + [1.38] * 11 + [1.421] + [1.38] * 3
+    ror = [0.0] * 14 + [0.07] + [0.0] * 3
+    online = [True, True, False] + [True] * 15     # row 2 is exactly 1 h before the spike
+    df = _five_min(stage, ror, creek_node_online=online)
+    assert not t._danger_now(df).any()
+
+
+def test_a_rate_with_no_stage_history_behind_it_is_not_danger():
+    # The hour-on-hour change cannot be measured, so the rate is not corroborated.
+    df = _five_min([1.0, 1.1, 1.2], [0.08, 0.08, 0.08])
+    assert not t._danger_now(df).any()
+
+
+def test_backfilled_rows_label_the_rows_before_them_but_are_not_trained_on():
+    """The gateway-store gap filler writes stage and rate but no forecasts (and, so far,
+    little else): on 12/05 its 245 outage rows held 174 of 335 held-out positives with
+    almost no inputs, and the model scored every one of them ~0."""
+    stage = [1.0] * 10 + [WARNING_STAGE_FT + 0.1] * 2 + [1.0] * 4
+    backfilled = [None] * 10 + [True, True] + [None] * 4
+    df = _five_min([s for s in stage], backfilled=backfilled)
+    x, y, ts = t.build_matrix(df)
+    assert len(x) == len(y) == len(ts) == 14
+    assert TS0 + 10 * 300.0 not in ts and TS0 + 11 * 300.0 not in ts
+    assert y[9] == 1          # the live row before the outage still sees the danger ahead
 
 
 def test_a_radar_fault_clamp_is_not_a_label_or_a_feature():
@@ -247,11 +298,37 @@ def test_a_model_that_flags_nothing_reports_an_undefined_false_alarm_rate():
             return np.zeros(4)
     x = pd.DataFrame({c: [0.0] * 4 for c in t.FEATURE_COLUMNS})
     y = np.array([0, 1, 0, 1])
-    m = t._skill_metrics(Never(), x, y, TS0 + np.arange(4) * 300.0,
-                         pd.Series([False] * 4))
+    m = t._skill_metrics(Never(), x, y, TS0 + np.arange(4) * 300.0, np.array([]))
     assert m["hit_rate"] == 0.0
     assert m["false_alarm_rate"] is None
     assert "flagged no" in m["note"]
+
+
+def test_lead_time_counts_a_danger_onset_inside_rows_not_trained_on():
+    """A held-out positive whose danger arrives during a gap-filled outage leads that
+    outage, not the first live danger after it (2026-11-27 00:56 on the 12/05 split)."""
+    class Always:
+        def predict(self, _dm):
+            return np.ones(2)
+    x = pd.DataFrame({c: [0.0] * 2 for c in t.FEATURE_COLUMNS})
+    m = t._skill_metrics(Always(), x, np.array([1, 0]), TS0 + np.array([0.0, 3600.0]),
+                         danger_ts=np.array([TS0 + 300.0, TS0 + 7200.0]))
+    assert m["true_positives"] == 1
+    assert m["lead_time_minutes"] == 5.0
+
+
+def test_train_end_to_end_with_backfilled_rows_keeps_lead_time_inside_the_horizon():
+    df = _synthetic_storms()
+    bf = np.zeros(len(df), dtype=object)
+    bf[:] = None
+    bf[300:340] = True                 # an outage through the middle of the record
+    df["backfilled"] = bf
+    with tempfile.TemporaryDirectory() as d:
+        result = t.train(df, Path(d))
+    m = result.metrics
+    assert m["train_rows"] + m["test_rows"] <= len(df) - 40
+    if m["lead_time_minutes"] is not None:
+        assert 0 < m["lead_time_minutes"] <= t.HORIZON_MINUTES
 
 
 def test_load_artifact_missing_version_fails_open():
