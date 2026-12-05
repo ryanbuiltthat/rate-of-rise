@@ -82,8 +82,9 @@ import xgboost as xgb
 from sklearn.metrics import precision_score, recall_score, roc_auc_score
 
 from .config import Config
+from .features import stage_history_features
 from .tiers import (WARNING_RATE_OF_RISE_CONFIRM_SAMPLES, WARNING_RATE_OF_RISE_IN_MIN,
-                    WARNING_STAGE_FT)
+                    WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN, WARNING_STAGE_FT)
 
 log = logging.getLogger("app.train")
 
@@ -225,7 +226,13 @@ def _danger_now(df):
       * rate of rise counts only where the row carries a confirmed gap-free sample count.
         The tiers trust a rate with no count (absence of evidence of a dropout), but rows
         without one predate the dropout guard — which is exactly where the reconnect spike
-        lives — so for labels they are not evidence of danger.
+        lives — so for labels they are not evidence of danger;
+      * ...and only where the stage is up WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN on an hour
+        ago. The change is recomputed from the accepted stage (as rise.py does: the stored
+        column starts at 0.24.0, and one definition covers old and new rows). The tiers let
+        a rate stand when that change is unknown; here unknown is not evidence. One-row
+        rate spikes the hour did not back made 229 of the 335 held-out positives on
+        2026-12-05.
 
     Always returns a boolean Series aligned to `df.index`, even if stage_ft and
     rate_of_rise_in_min are both absent (not just all-NaN) — a synthetic fixture or a
@@ -233,18 +240,34 @@ def _danger_now(df):
     """
     danger = pd.Series(False, index=df.index)
     stage = _num(df, "stage_ft")
+    rose_on_the_hour = pd.Series(False, index=df.index)
     if stage is not None:
         ok = ~implausible_stage_mask(df)
         if "creek_node_online" in df:
             ok &= ~df["creek_node_online"].astype("boolean").eq(False).fillna(False)
         danger = danger | ((stage >= WARNING_STAGE_FT) & ok).fillna(False)
+        accepted = stage.where(ok).to_numpy(dtype=float)
+        change, _ = stage_history_features(df["ts"].to_numpy(dtype=float), accepted)
+        rose_on_the_hour = pd.Series(change >= WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN,
+                                     index=df.index)
     rate = _num(df, "rate_of_rise_in_min")
     if rate is not None:
         count = _num(df, "rate_of_rise_sample_count")
         confirmed = ((count >= WARNING_RATE_OF_RISE_CONFIRM_SAMPLES).fillna(False)
                      if count is not None else pd.Series(False, index=df.index))
-        danger = danger | ((rate >= WARNING_RATE_OF_RISE_IN_MIN) & confirmed).fillna(False)
+        danger = danger | ((rate >= WARNING_RATE_OF_RISE_IN_MIN) & confirmed
+                           & rose_on_the_hour).fillna(False)
     return danger.astype(bool)
+
+
+def _trainable(df) -> np.ndarray:
+    """Rows a model may be fitted and scored on. Not the gap filler's (backfill/gaprows):
+    they carry stage and rate but no forecasts, and the model's top input is the 6 h
+    forecast, so a gap row never looks like a row the live model will see. They still
+    count as labels for the live rows before them (label_forward runs on every row)."""
+    if "backfilled" not in df:
+        return np.ones(len(df), dtype=bool)
+    return ~df["backfilled"].astype("boolean").fillna(False).to_numpy(dtype=bool)
 
 
 def label_forward(df, horizon_minutes: int = HORIZON_MINUTES):
@@ -267,7 +290,9 @@ def label_forward(df, horizon_minutes: int = HORIZON_MINUTES):
 
 
 def build_matrix(df):
-    """(X, y, ts) from a feature-row DataFrame. `df` must be sorted by ts ascending."""
+    """(X, y, ts) from a feature-row DataFrame. `df` must be sorted by ts ascending.
+
+    Labels come from every row; X, y and ts keep only the _trainable ones."""
     for col in FEATURE_COLUMNS:
         if col not in df.columns:
             df = df.assign(**{col: np.nan})
@@ -295,7 +320,8 @@ def build_matrix(df):
     x.loc[bad, "stage_ft"] = np.nan
     x.loc[bad, "rate_of_rise_in_min"] = np.nan
     y = label_forward(df)
-    return x, y, df["ts"].to_numpy()
+    keep = _trainable(df)
+    return x[keep].reset_index(drop=True), y[keep], df["ts"].to_numpy()[keep]
 
 
 def _chronological_split(x, y, ts):
@@ -314,7 +340,7 @@ def _chronological_split(x, y, ts):
     return x[train_mask], y[train_mask], x[test_mask], y[test_mask]
 
 
-def _skill_metrics(booster, x_test, y_test, ts_test, danger_test,
+def _skill_metrics(booster, x_test, y_test, ts_test, danger_ts,
                    scale_pos_weight: float = 1.0) -> dict:
     """Hit rate, false-alarm rate, and mean lead time on the held-out split.
 
@@ -324,6 +350,8 @@ def _skill_metrics(booster, x_test, y_test, ts_test, danger_test,
 
     Scored on class-weight-corrected probabilities (correct_for_class_weight), because
     those are what inference now emits and what the 50 % cut-off below should see.
+    `danger_ts` holds the timestamp of every row where the Warning condition held, from
+    the whole frame, rows not trained on included: their danger is what the labels saw.
     """
     if len(y_test) == 0:
         return {"note": "test split empty after embargo"}
@@ -352,7 +380,7 @@ def _skill_metrics(booster, x_test, y_test, ts_test, danger_test,
     # where the raw (un-shifted) condition is true — the same lookup label_forward did,
     # kept separate here because a metric needs the moment danger arrived, not just
     # whether it did.
-    danger_ts = ts_test[danger_test.to_numpy(dtype=bool)]
+    danger_ts = np.asarray(danger_ts, dtype=float)
     leads = []
     for t, is_tp in zip(ts_test, (pred == 1) & (y_test == 1)):
         if not is_tp:
@@ -377,7 +405,7 @@ def train(frame, data_dir: Path) -> TrainResult | None:
     """
     frame = frame.sort_values("ts").reset_index(drop=True)
     x, y, ts = build_matrix(frame)
-    danger = _danger_now(frame)
+    danger_ts = frame["ts"].to_numpy(dtype=float)[_danger_now(frame).to_numpy(dtype=bool)]
 
     if len(x) < MIN_TRAIN_ROWS:
         log.info("Skipping training: %d rows < MIN_TRAIN_ROWS=%d", len(x), MIN_TRAIN_ROWS)
@@ -393,11 +421,8 @@ def train(frame, data_dir: Path) -> TrainResult | None:
         log.info("Skipping training: post-embargo train split too small or single-class")
         return None
 
-    order = np.argsort(ts, kind="stable")
-    ts_sorted, danger_sorted = ts[order], danger.iloc[order].reset_index(drop=True)
-    test_start = len(x) - len(x_test)
-    ts_test = ts_sorted[test_start:] if len(x_test) else ts_sorted[:0]
-    danger_test = danger_sorted.iloc[test_start:] if len(x_test) else danger_sorted.iloc[:0]
+    ts_sorted = np.sort(ts, kind="stable")
+    ts_test = ts_sorted[len(x) - len(x_test):] if len(x_test) else ts_sorted[:0]
 
     # scale_pos_weight rather than resampling: flood events are rare by nature (that is
     # the whole reason storms take months to accumulate), and up-weighting the minority
@@ -411,7 +436,7 @@ def train(frame, data_dir: Path) -> TrainResult | None:
         num_boost_round=100,
     )
 
-    metrics = _skill_metrics(booster, x_test, y_test, ts_test, danger_test, weight)
+    metrics = _skill_metrics(booster, x_test, y_test, ts_test, danger_ts, weight)
     metrics.update({"horizon_minutes": HORIZON_MINUTES,
                     "train_rows": int(len(x_train)), "train_positives": n_pos})
 
