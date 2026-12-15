@@ -51,6 +51,12 @@ TIER_LABELS = {
 ADVISORY_QPF_24H_IN = 1.0
 ADVISORY_SOIL_PCT = 70.0
 ADVISORY_QPF_6H_IN = 0.75          # heavy short-fuse rain earns an advisory on its own
+# ...and so does a big day of it. With the soil probes removed and the rainfall index rarely
+# near ADVISORY_API_INDEX_IN, the 24 h route above could not fire: on 2026-11-12 the forecast
+# read 1.53 in at 02:07 and the Advisory waited until the 6 h forecast crossed at 09:11.
+# In the record to 2026-12-05 a 24 h forecast has reached 1 in on three days, and only the
+# 11/12 flood reached this level.
+ADVISORY_QPF_24H_ALONE_IN = 1.25
 # Basin-wide antecedent wetness, as an alternative to the two buried WH51 probes: the
 # probes measure two points, the index summarises weeks of rainfall over the whole basin.
 # Either route can raise the advisory, so a failed probe cannot mask a saturated basin.
@@ -131,6 +137,16 @@ WARNING_PROBABILITY = 0.50
 # it only delays the first minutes after a reconnect, which is exactly when the number is
 # least trustworthy. Stage is not gated — an absolute depth needs no history to be true.
 WARNING_RATE_OF_RISE_CONFIRM_SAMPLES = 2
+# The confirm count saturates within minutes and stays there, so it says nothing about
+# jitter on a link that has been up all along. Node readings jitter by +/-0.03-0.06 ft
+# during post-storm recessions, and a single high or low reading turns a 10-minute rate
+# into 0.05-0.09 in/min. Of the 11 one-row rate Warnings the tiers raised to 2026-12-05,
+# 8 had the stage up less than 1 in on the hour (6 jitter, 2 small real rises), and every
+# such row also made 35 rows of positive training labels. A rising creek shows on the hour
+# (features.stage_history_features); jitter does not. So a rate earns a Warning only when
+# the stage is up at least this much on an hour ago. When that change cannot be measured
+# (the first hour after a restart or a dropout) the rate stands on its own as before.
+WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN = 1.0
 
 # --- Tier 4 Emergency: overbank imminent (gauge required) ---
 EMERGENCY_STAGE_FT = 2.5           # bank top (3.69 ft, surveyed 2026-09-14) minus ~14 in margin
@@ -219,6 +235,8 @@ def compute_tier(
     if _ge(row.qpf_24h_in, ADVISORY_QPF_24H_IN) and _ge(row.api_index_in, ADVISORY_API_INDEX_IN):
         reasons.append((1, f"{row.qpf_24h_in:.2f}\" forecast in 24 h onto a wet basin "
                            f"(API {row.api_index_in:.2f}\")"))
+    if _ge(row.qpf_24h_in, ADVISORY_QPF_24H_ALONE_IN) and not any(t == 1 for t, _ in reasons):
+        reasons.append((1, f"{row.qpf_24h_in:.2f}\" forecast in 24 h"))
     if _ge(row.qpf_6h_in, ADVISORY_QPF_6H_IN):
         reasons.append((1, f"{row.qpf_6h_in:.2f}\" forecast in the next 6 h"))
     if row.ponding_flag:
@@ -305,7 +323,14 @@ def compute_tier(
         # that builds a row by hand) — no information is not evidence of a dropout, so it
         # is trusted, exactly as it was before.
         count = row.rate_of_rise_sample_count
-        if count is None or count >= ror_confirm_samples:
+        change = row.stage_change_1h_in
+        if change is not None and change < WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN:
+            log.info(
+                "rate of rise %.3f in/min held below Warning: the stage is up only %.2f in "
+                "on an hour ago (need %g in), so it reads as jitter",
+                row.rate_of_rise_in_min, change, WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN,
+            )
+        elif count is None or count >= ror_confirm_samples:
             reasons.append((3, f"rising {row.rate_of_rise_in_min:.3f} in/min"))
         else:
             log.info(

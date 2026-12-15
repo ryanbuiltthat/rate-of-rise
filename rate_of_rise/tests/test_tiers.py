@@ -5,7 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.features import FeatureRow  # noqa: E402
-from app.tiers import WATCH_RADAR_HOLD_MIN, RadarWatchHold, compute_tier  # noqa: E402
+from app.tiers import (ADVISORY_QPF_24H_ALONE_IN, WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN,  # noqa: E402
+                       WATCH_RADAR_HOLD_MIN, RadarWatchHold, compute_tier)
 
 
 def row(**kw):
@@ -33,14 +34,41 @@ def test_missing_features_never_fire_a_tier():
 
 
 def test_advisory_needs_both_qpf_and_wet_soil():
-    # Forecast rain alone onto dry ground is not an advisory...
-    assert compute_tier(row(qpf_24h_in=1.5), 0.0)[0] == 0
+    # A moderate forecast onto dry ground is not an advisory...
+    assert compute_tier(row(qpf_24h_in=1.1), 0.0)[0] == 0
     # ...nor is wet ground alone...
     assert compute_tier(row(soil_moisture_mean_pct=75.0), 0.0)[0] == 0
     # ...but together they are (spec §6 Tier 0).
-    tier, label, reasons = compute_tier(row(qpf_24h_in=1.5, soil_moisture_mean_pct=75.0), 0.0)
+    tier, label, reasons = compute_tier(row(qpf_24h_in=1.1, soil_moisture_mean_pct=75.0), 0.0)
     assert (tier, label) == (1, "Advisory")
     assert "forecast" in reasons[0]
+
+
+def test_a_big_24h_forecast_is_an_advisory_on_its_own():
+    """2026-11-12: 1.53 in forecast at 02:07, the soil probes gone and the rainfall index
+    at 0.44 in, so neither wet-ground route could fire; the Advisory waited for the 6 h
+    forecast at 09:11, six hours before the creek reached Warning stage."""
+    r = row(soil_moisture_mean_pct=None, qpf_24h_in=1.53, api_index_in=0.44)
+    tier, label, reasons = compute_tier(r, 0.0)
+    assert (tier, label) == (1, "Advisory")
+    assert "forecast" in reasons[0]
+
+
+def test_a_moderate_24h_forecast_onto_unknown_ground_is_not_an_advisory():
+    r = row(soil_moisture_mean_pct=None, qpf_24h_in=1.1, api_index_in=0.65)
+    assert compute_tier(r, 0.0)[0] == 0
+
+
+def test_the_24h_forecast_alone_fires_from_its_threshold():
+    on = row(soil_moisture_mean_pct=None, qpf_24h_in=ADVISORY_QPF_24H_ALONE_IN)
+    off = row(soil_moisture_mean_pct=None, qpf_24h_in=ADVISORY_QPF_24H_ALONE_IN - 0.01)
+    assert compute_tier(on, 0.0)[0] == 1
+    assert compute_tier(off, 0.0)[0] == 0
+
+
+def test_a_big_forecast_onto_wet_ground_gives_one_reason_not_two():
+    _, _, reasons = compute_tier(row(qpf_24h_in=1.5, soil_moisture_mean_pct=75.0), 0.0)
+    assert reasons == ['1.50" forecast in 24 h onto 75% soil moisture']
 
 
 def test_heavy_short_fuse_qpf_is_an_advisory_on_its_own():
@@ -285,6 +313,47 @@ def test_rate_of_rise_drives_warning():
     tier, _, reasons = compute_tier(row(rate_of_rise_in_min=0.06), 0.0)
     assert tier == 3
     assert "rising" in reasons[0]
+
+
+def test_a_rate_the_last_hour_does_not_back_is_jitter_not_a_warning():
+    """2026-11-28 01:51: one reading of 1.421 ft among ~1.38 made 0.070 in/min, with the
+    creek up only a third of an inch on the hour — a Warning from node jitter."""
+    r = row(stage_ft=1.42, rate_of_rise_in_min=0.07, rate_of_rise_sample_count=10.0,
+            stage_change_1h_in=0.315)
+    assert compute_tier(r, 0.0)[0] == 0
+
+
+def test_a_rate_backed_by_a_real_hourly_rise_is_a_warning():
+    r = row(stage_ft=1.42, rate_of_rise_in_min=0.07, rate_of_rise_sample_count=10.0,
+            stage_change_1h_in=1.5)
+    tier, _, reasons = compute_tier(r, 0.0)
+    assert tier == 3
+    assert "rising" in reasons[0]
+
+
+def test_an_unknown_hourly_change_does_not_veto_a_rate():
+    # The first hour after a restart or a dropout has no hour-ago reading; on 2026-10-11
+    # that hour fell in the middle of a real rise. No information is not evidence of jitter.
+    r = row(stage_ft=1.3, rate_of_rise_in_min=0.07, rate_of_rise_sample_count=10.0,
+            stage_change_1h_in=None)
+    assert compute_tier(r, 0.0)[0] == 3
+
+
+def test_an_unknown_hourly_change_still_waits_for_the_confirm_count():
+    # The first hour after a reconnect is when both are missing: the change, and the
+    # gap-free samples the reconnect spike cannot survive.
+    r = row(stage_ft=1.3, rate_of_rise_in_min=0.12, rate_of_rise_sample_count=1.0,
+            stage_change_1h_in=None)
+    assert compute_tier(r, 0.0)[0] == 0
+
+
+def test_the_hourly_change_backs_a_rate_from_its_threshold():
+    def tier(change):
+        return compute_tier(row(stage_ft=1.3, rate_of_rise_in_min=0.07,
+                                rate_of_rise_sample_count=10.0,
+                                stage_change_1h_in=change), 0.0)[0]
+    assert tier(WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN) == 3
+    assert tier(WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN - 0.01) == 0
 
 
 def test_probability_still_escalates():

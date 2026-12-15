@@ -3,6 +3,41 @@
 All notable changes to the **Rate of Rise** add-on are documented here.
 The version matches `version:` in `config.yaml`; bump it to trigger the GUI Update button.
 
+## 0.28.5
+
+- **A rate of rise must show on the hour before it raises a Warning.** After a storm the
+  creek node's readings scatter by 0.03-0.06 ft, and one high or low reading makes a
+  10-minute rate of 0.05-0.09 in/min. The confirm count is saturated by then, so it did not
+  catch these: on 2026-11-23 and 2026-11-28 they raised Warnings on a steady creek. Now a
+  rate counts only when the stage is also up at least 1 in on an hour ago (*Creek Stage
+  Change 1h*). Of the 11 one-reading rate Warnings the tiers raised to 2026-12-05, this
+  keeps the three that came with a real rise and drops the other 8. Two of those 8 were
+  small real rises that stayed under 1 in on the hour: the 2026-11-12 07:40 pulse, when the
+  Advisory was already up, and a slow rise on 2026-11-30. In the first hour after a restart
+  or a dropout, when the hourly change cannot be measured yet, a rate still stands on its
+  own as before. Stage, model probability and the NWS floors are unchanged.
+- **The nightly retrain can pass its gate again.** Every nightly candidate from 2026-11-26
+  on failed it, and the removed soil sensors were not the cause. Two things were:
+  - The training labels used the tiers' rate rule, so each one-reading spike made 35 rows
+    of "danger within 3 h". On 2026-12-05 those were 229 of the 335 held-out positives. The
+    labels now need the same 1 in on the hour, recomputed from the stored stage so rows from
+    before *Creek Stage Change 1h* existed count too. Unlike the tiers, a label treats an
+    hourly change it cannot measure as no evidence of danger.
+  - Rows written by the gateway-store gap filler carry stage and rate but no forecasts. On
+    2026-12-05 they held 174 of the 335 held-out positives, and the model scored all of them
+    near 0. They still label the live rows before them, but the model is no longer fitted
+    or scored on them.
+
+  Replaying the ten nightly retrains from 2026-11-20 to 2026-12-05 on the same data: one
+  passed before, all ten pass now (AUC 0.99, catching 31-63 % of held-out positives, no
+  false alarms). That rests on two storms (2026-11-12 and 2026-11-26), so read the next few
+  nights' metrics before promoting.
+- **A big day of forecast rain is an Advisory on its own.** The 24 h forecast route needed
+  wet soil or a rainfall index of 2 in. The soil probes are gone and the index rarely gets
+  there, so on 2026-11-12 a 1.53 in forecast at 02:07 raised nothing until the 6 h forecast
+  crossed at 09:11. A 24 h forecast of 1.25 in or more now raises the Advisory by itself.
+  In this record it would have fired on 2026-11-12 only, seven hours earlier.
+
 ## 0.28.4
 
 - **The flood probability now accounts for how high the creek is.** Until a model drives

@@ -100,9 +100,9 @@ condition that reaches it, and every rule that fires adds a plain-language reaso
 | Tier | Name | Condition |
 |---|---|---|
 | 0 | All-clear | Nothing elevated. |
-| 1 | Advisory | Forecast rain onto already-wet ground, or a WPC excessive-rain risk. |
+| 1 | Advisory | Forecast rain onto already-wet ground, a big day of forecast rain (1.25 in in 24 h, or 0.75 in in 6 h) on its own, or a WPC excessive-rain risk. |
 | 2 | Watch | Rain measured upstream, or radar cells inbound. A radar Watch is held 30 minutes after the cell passes. |
-| 3 | Warning | The creek is answering: stage at 24 in (2.0 ft), or rising 0.05 in/min. Critical push from here up. |
+| 3 | Warning | The creek is answering: stage at 24 in (2.0 ft), or rising 0.05 in/min with the stage up at least 1 in on an hour ago. Critical push from here up. |
 | 4 | Emergency | Stage at 30 in (2.5 ft) and climbing. |
 
 - **Tiers 1 and 2 don't need the creek gauge.** They run on forecast and rainfall, so the
