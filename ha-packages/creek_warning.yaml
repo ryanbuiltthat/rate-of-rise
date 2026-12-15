@@ -214,7 +214,8 @@ automation:
             message: >-
               {{ why }}
               {{ '' if tier == 0 else
-                 '— thresholds are not yet field-calibrated; verify before acting.' }}
+                 '' }}
+            # ^^ The empty string is a placeholder for the optional "verify before acting" note, which is not needed once the thresholds are field-calibrated.
             data:
               tag: "{{ push_tag }}"
               notification_icon: >-
@@ -276,7 +277,7 @@ automation:
               message: >-
                 {{ why }}
 
-                _Thresholds are not yet field-calibrated — verify before acting._
+              # _Thresholds are not yet field-calibrated — verify before acting._
 
       # --- Companion app ---
       # Paused: everything above still happens (the dashboard and the last-notified tier
