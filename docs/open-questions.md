@@ -485,7 +485,7 @@ the calibration phase.
 *(#15 is now Closed, above — adaptive crest sampling is back on the node.)*
 
 - **#16.** Optional: raise the pole 24–36 in. **REOPENED 2026-12-20: not done.** This was
-  marked completed, but the pole had not been raised as of 2026-10-16. The mount is still
+  marked completed, but the pole had not been raised (confirmed again 2026-12-20). The mount is still
   1105 mm (`mount_height_mm`), so the blanking ceiling still sits at 37.6 in of depth,
   ~6.65 in below the 44.25 in bank top (#14). Raising it would add overbank depth headroom
   for model training, un-censoring the rare big events. It would also close #14's blind
