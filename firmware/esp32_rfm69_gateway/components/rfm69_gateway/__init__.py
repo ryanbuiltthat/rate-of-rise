@@ -62,6 +62,8 @@ CONF_OTA_STATUS = "ota_status"
 CONF_RESET_CAUSE = "reset_cause"
 CONF_CYCLE = "cycle"
 CONF_RADIO_INIT_FAILURES = "radio_init_failures"
+CONF_RADIO_RECOVERY_TIMEOUT = "radio_recovery_timeout"
+CONF_RADIO_RECOVERIES = "radio_recoveries"
 CONF_OTA_HEX_URL = "ota_hex_url"
 CONF_OTA_DIAG_HEX_URL = "ota_diag_hex_url"
 
@@ -99,6 +101,14 @@ CONFIG_SCHEMA = cv.Schema(
         # The node transmits every 60 s (REPORT_INTERVAL_S in moteino_creek_node/src/main.cpp),
         # so this default tolerates five missed reports before declaring it offline.
         cv.Optional(CONF_TIMEOUT, default="5min"): cv.positive_time_period_milliseconds,
+        # After this long without a packet the gateway resets its own radio and starts it
+        # again: on 2026-12-18 the receiver went deaf for 3.7 h with the gateway otherwise
+        # healthy, and only a restart brought it back. Ten missed reports at the node's 64 s
+        # cadence, and longer than the offline timeout so the node shows offline first.
+        # 0 turns it off.
+        cv.Optional(
+            CONF_RADIO_RECOVERY_TIMEOUT, default="10min"
+        ): cv.positive_time_period_milliseconds,
         cv.Optional(CONF_DISTANCE): sensor.sensor_schema(
             unit_of_measurement=UNIT_MILLIMETER,
             accuracy_decimals=0,
@@ -189,6 +199,14 @@ CONFIG_SCHEMA = cv.Schema(
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             icon="mdi:radio-off",
         ),
+        # Times the gateway has reset its radio after a silence, since the gateway booted.
+        # 0 on a healthy link; it also counts while the node itself is down.
+        cv.Optional(CONF_RADIO_RECOVERIES): sensor.sensor_schema(
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_TOTAL_INCREASING,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            icon="mdi:radio-tower",
+        ),
         cv.Required(CONF_OTA_HEX_URL): _https_url,
         # Optional: a gateway with no diagnostic image configured just pushes the normal
         # one when the diagnostic button is pressed, rather than failing the build.
@@ -214,6 +232,7 @@ async def to_code(config):
     )
     await cg.register_component(var, config)
     cg.add(var.set_node_timeout(config[CONF_TIMEOUT]))
+    cg.add(var.set_radio_recovery_timeout(config[CONF_RADIO_RECOVERY_TIMEOUT]))
     cg.add(var.set_ota_hex_url(config[CONF_OTA_HEX_URL]))
     if url := config.get(CONF_OTA_DIAG_HEX_URL):
         cg.add(var.set_ota_diag_hex_url(url))
@@ -244,6 +263,8 @@ async def to_code(config):
         cg.add(var.set_cycle_sensor(await sensor.new_sensor(conf)))
     if conf := config.get(CONF_RADIO_INIT_FAILURES):
         cg.add(var.set_radio_init_failures_sensor(await sensor.new_sensor(conf)))
+    if conf := config.get(CONF_RADIO_RECOVERIES):
+        cg.add(var.set_radio_recoveries_sensor(await sensor.new_sensor(conf)))
 
     # SPI is compiled out of the Arduino-as-ESP-IDF-component core by default
     # (CONFIG_ARDUINO_SELECTIVE_SPI); RFM69.h needs it, so opt back in explicitly.

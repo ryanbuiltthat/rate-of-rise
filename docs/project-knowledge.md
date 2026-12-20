@@ -435,6 +435,14 @@ changed` in the log to confirm the switch was picked up.
 **Node reliability:** the node hung again on 10/13 (25 min, watchdog reset, saturated
 air), after the 10/4 power-connector fix. That fix may not be the whole story.
 
+**Gateway radio:** on 12/18 the v1 gateway's receiver went deaf for 3.7 h while the
+gateway stayed online, and only a restart fixed it. The shared gateway component now resets
+its own radio after 10 minutes of silence (`Radio Recoveries` counts these). This needs a
+Device Builder install on each gateway before it does anything. Since the 11/26 power outage the
+link has also been about 22 dB weaker (around -95 to -106 dBm), and the cause is not known. Power
+outages at the house still take v1 offline. Riding through them is what the v2 gateway is for,
+and v2 is not production-ready yet.
+
 **Standing caveat for anything user-facing:** NWS/NOAA remains the real alerting path.
 This system is a data-collection and early-warning aid whose thresholds are not yet
 field-calibrated, and every operator-facing surface says so.

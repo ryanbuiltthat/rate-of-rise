@@ -717,6 +717,21 @@ Note that RFM69 RESET is **active HIGH** — see the gateway wiring section. Tyi
 holds the radio in reset, and because the SPI register file stays accessible in that state it
 produces a confusingly similar signature.
 
+**A radio that goes deaf while the gateway runs resets itself.** On 2026-12-18 the gateway
+stayed on WiFi with its uptime ticking but received nothing for 3.7 h while the node kept
+transmitting. Only a gateway restart brought the radio back. The likely cause is in the RFM69
+library: a packet is read only after the DIO0 rising-edge interrupt fires, and with AutoRxRestart
+off, a missed edge leaves PayloadReady (and DIO0) high, so no later edge ever arrives. Now,
+after `radio_recovery_timeout` (default 10 min, `0` turns it off) without a packet, the
+component pulses RST, runs `initialize()` again and goes back to listening. It does this
+again each timeout for as long as the silence lasts, never during an OTA, and never marks the
+component failed. Each reset logs a warning with `OPMODE`, both IRQ flag registers and the
+DIO0 level. `PAYLOADREADY=set` with `DIO0=1` confirms the stuck-interrupt case. The
+`Radio Recoveries` entity counts resets since boot. It also climbs while the node itself is
+down, so read it next to the node's cycle counter: a node that resumes with its cycle count
+continuing, right after a reset, was transmitting all along and the gateway was the one that
+was deaf.
+
 ## Home Assistant entities
 
 The gateway publishes over the ESPHome native API (port 6053); HA discovers it via mDNS —
@@ -731,6 +746,7 @@ hand-written HA YAML is needed.
 | `sensor.creek_gateway_creek_node_battery` | `battery_mv` | mV | diagnostic |
 | `sensor.creek_gateway_creek_node_rssi` | gateway-measured, per packet | dBm | diagnostic |
 | `binary_sensor.creek_gateway_creek_node_status` | packet liveness, 5 min timeout | connectivity | diagnostic |
+| `sensor.creek_gateway_radio_recoveries` | gateway radio resets after 10 min of silence, since boot | | diagnostic |
 | `number.creek_gateway_installation_height` | datum, surveyed 1105 mm | mm | config |
 | WiFi Signal / Uptime / IP Address | gateway itself | | diagnostic |
 

@@ -183,6 +183,10 @@ rfm69_gateway:
     name: Creek Node Cycle
   radio_init_failures:
     name: Creek Node Radio Init Failures
+  # Times this gateway reset its own radio after radio_recovery_timeout (default 10 min)
+  # without a packet. Counts from boot; it also climbs while the node itself is down.
+  radio_recoveries:
+    name: Radio Recoveries
 
 # The store (components/creek_store/): every node packet and Ecowitt reading on SD, replayed
 # to the add-on over GET /store/... so it can backfill whatever Home Assistant missed.
