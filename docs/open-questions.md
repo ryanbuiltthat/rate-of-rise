@@ -152,7 +152,7 @@ short list of real engineering work that is known, scoped, and deliberately not 
 
 - **#15.** ~~Adaptive crest sampling was lost in the Moteino port — the node reports on a
   fixed 60 s cycle, so the crest of a flashy rise is sampled at 60 s.~~ **RESOLVED
-  2026-09-20 — implemented, pending deploy.** `main.cpp` now carries its previous reading
+  2026-09-20, on the node since late September.** `main.cpp` now carries its previous reading
   across sleeps, computes its own rate of rise, and drops from 60 s to 5 s on a confirmed
   rise, reverting after a longer quiet period. The 0.02 in/min trigger (0.5 mm/min in the
   radar's own units) is preserved from the retired ESPHome node, and with it the reason
@@ -188,7 +188,7 @@ short list of real engineering work that is known, scoped, and deliberately not 
   than entering, so a plateau part-way up a real rise doesn't drop the cadence back to
   60 s just before the crest.
 
-  **Still to do before this is true at the creek.** The code is on `main` and CI has
+  **Deployed (see the 2026-12-20 update below).** At the time of writing: the code was on `main` and CI has
   regenerated `firmware.hex`, so it is ready to send: press "Push Node Firmware" on the
   gateway — **not mid-storm**, since the node blocks for the whole transfer and stage
   goes dark with it. Then confirm from stage history that a real rise is actually sampled
@@ -210,9 +210,13 @@ short list of real engineering work that is known, scoped, and deliberately not 
   follow-ups above are done as well: `Creek Node Fast Sampling` is a gateway entity, and
   `test_fast_mode_still_engages_before_a_warning_is_plausible` enforces the ordering.
 
-- **#16.** ~~Optional: raise the pole 24–36 in.~~ **COMPLETED.** Pole raised. Buys overbank
-  depth headroom for model training (un-censoring the rare big events) and reduces the
-  debris-impact risk to the sensor at the property low spot.
+  **UPDATE 2026-12-20 — it is on the pole.** The "push pending" note above is history. The
+  noise problem in the 2026-09-30 update was itself seen in stage history from the node on
+  the pole: 5 s cadence for most of 9/27. That cadence only exists in this firmware. The
+  noise fix (#46) was on the node by 2026-10-01, when fast mode fell back to brief blips.
+  Code on `main` still isn't code on the creek, so check the node's cadence before
+  assuming any later node change is live.
+
 
 ---
 
@@ -480,7 +484,14 @@ the calibration phase.
 
 *(#15 is now Closed, above — adaptive crest sampling is back on the node.)*
 
-*(#16 is now Closed, above — the pole has been raised.)*
+- **#16.** Optional: raise the pole 24–36 in. **REOPENED 2026-12-20: not done.** This was
+  marked completed, but the pole had not been raised (confirmed again 2026-12-20). The mount is still
+  1105 mm (`mount_height_mm`), so the blanking ceiling still sits at 37.6 in of depth,
+  ~6.65 in below the 44.25 in bank top (#14). Raising it would add overbank depth headroom
+  for model training, un-censoring the rare big events. It would also close #14's blind
+  window and reduce the risk of debris hitting the sensor at the property low spot. When it
+  is done, re-measure creekbed to sensor face and update `mount_height_mm` before trusting
+  stage again.
 
 *(#2 is now Closed, above — the residual is deliberately not tracked as pending work,
 since the gauge count it depends on is 0.)*

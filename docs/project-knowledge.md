@@ -420,13 +420,11 @@ lost targets (debris, foam, turbulence) remain, with the 30-minute `stage_stale`
 the only backstop. Also more upstream PWS stations (#4: two are configured, the spec wants
 3–5).
 
-**Docs that contradict the field:** open-questions #16 says the pole was raised. As of
-2026-10-16 it had not been: the mount is still 1105 mm and the blind zone starts at
-37.6 in of depth, about 6.65 in below bank top. Open-questions #15 still says adaptive
-crest sampling waits on a push. It has been on the node since the late-September OTAs,
-and both follow-ups are done (the `Creek Node Fast Sampling` entity and
-`test_fast_mode_still_engages_before_a_warning_is_plausible`). Code on `main` is still not
-code on the creek: check what the node runs before concluding it is misbehaving.
+**Pole not raised (#16, reopened):** confirmed again 2026-12-20. The mount is still
+1105 mm, so the sensor goes blind at 37.6 in of depth, about 6.65 in below bank top.
+Adaptive crest sampling (#15) has been on the node since the late-September firmware
+pushes, and both follow-ups are done. Code on `main` is still not code on the creek:
+check what the node runs before concluding it is misbehaving.
 
 **Live settings to check:** `ml_drives_alerts` defaults to off, but it was **on** in the
 live add-on options on 2026-10-16. The promoted model sent a false Warning that morning
