@@ -55,7 +55,7 @@ answered yet is normal).
 |---|---|---|---|
 | Rise probability (`rise.py`) | Will the creek come up 0.5 in within 1 h, or 1.0 in within 3 h? | 11 | No. Published for people to read. |
 | Predicted crest (`crest.py`) | How high will it get in the next 3 h, and how many minutes until it does? | The same 11 | Only to confirm an Emergency (below) |
-| Flood probability (`train.py`) | Will the creek reach Warning in the next 3 h? | 49, drawn from all 12 sources | Off by default (`ml_drives_alerts: false`) |
+| Flood probability (`train.py`) | Will the creek reach Warning in the next 3 h? | 51: all 12 sources, plus the creek's change over the last hour and height above its 6-hour low (0.28.6) | Off by default (`ml_drives_alerts: false`) |
 
 **Rise and crest** learn from every storm, not only floods, so they have something to learn
 from now. Their 11 inputs are on-site rain (1 h, 3 h), upstream rain (1 h, 3 h), the 6 h

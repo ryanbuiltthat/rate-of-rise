@@ -3,6 +3,29 @@
 All notable changes to the **Rate of Rise** add-on are documented here.
 The version matches `version:` in `config.yaml`; bump it to trigger the GUI Update button.
 
+## 0.28.6
+
+- **The flood model now sees the creek climbing, not only the rain.** It had no input
+  for the creek's recent movement, so it read a storm almost entirely through rain and
+  forecast. When those went quiet it fell to ~0 % while the creek was still coming up.
+  On 2026-12-14 at 19:00 one NWS forecast update cut the 6 h forecast from 0.33 to
+  0.11 in. The model went from 100 % to 0 in five minutes, with the creek still 4.4 in
+  below a crest two hours away. 12/7 dropped the same way. On 12/15 it dropped once the
+  rain stopped, with the creek still an inch short of its crest.
+  It now gets the same two inputs the rise and crest models have used since 0.24.0:
+  *Creek Stage Change 1h* and *Creek Stage Above 6h Low*. Training recomputes both from
+  the stored stage, so storms from before 0.24.0 count too, and live inference uses
+  the values the add-on already publishes. On a fabricated storm record where the rain
+  stops as the creek starts up, a model with the two inputs reads a median 97 %
+  mid-climb, against 24 % without them. Ordinary rises that never reach Warning stay
+  near 2 %.
+- **Nothing changes until a new model is promoted.** The active model keeps the inputs it
+  was trained on. The next nightly retrain produces the first candidate with the new
+  inputs. Read its metrics, and compare its probability against the active model's
+  through the next storm, before promoting it.
+
+**Deploying:** press Update, then promote a candidate from a retrain after the update.
+
 ## 0.28.5
 
 - **A rate of rise must show on the hour before it raises a Warning.** After a storm the

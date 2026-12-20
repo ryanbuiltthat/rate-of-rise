@@ -154,6 +154,83 @@ def test_a_stage_that_climbs_there_is_still_danger():
     assert t._danger_now(df).tolist() == [False] * 4 + [True] * 4
 
 
+def test_build_matrix_recomputes_stage_history_from_accepted_stage():
+    """Both creek-movement inputs come from accepted stage, not the stored columns: those
+    start at 0.24.0, and recomputing keeps every row on rise.py's definition."""
+    stage = list(np.linspace(1.0, 1.6, 25))            # 2 h, 0.3 ft (3.6 in) per hour
+    online = [True] * 25
+    online[3] = False                                   # one offline reading in the history
+    df = _five_min(stage, creek_node_online=online,
+                   stage_change_1h_in=99.0, stage_above_6h_low_in=99.0)   # stale, ignored
+    x, _, _ = t.build_matrix(df)
+    change, above = x["stage_change_1h_in"], x["stage_above_6h_low_in"]
+    assert change.iloc[:10].isna().all()                # nothing within 10 min of 1 h ago
+    assert abs(change.iloc[24] - (stage[24] - stage[12]) * 12.0) < 1e-9
+    assert abs(above.iloc[24] - (stage[24] - stage[0]) * 12.0) < 1e-9
+    assert np.isnan(change.iloc[3]) and np.isnan(above.iloc[3])   # the offline reading
+
+
+def test_build_matrix_without_stage_leaves_stage_history_missing():
+    df = pd.DataFrame({"ts": TS0 + np.arange(4) * 300.0, "rain_1h_in": 0.1})
+    x, _, _ = t.build_matrix(df)
+    assert x["stage_change_1h_in"].isna().all() and x["stage_above_6h_low_in"].isna().all()
+
+
+def _climbs_after_the_rain(n_storms=10, seed=3):
+    """The 2026-12-14 shape: forecast and rain run high before the rise, then drop to
+    nothing as the creek starts to climb. Alternate storms are decoys with the same rain
+    and forecast that climb only half as fast and never reach Warning, so rain inputs
+    alone cannot tell them apart, and no rate-of-rise column, which is too jittery to
+    lean on in the field. Only the creek's own recent movement separates them."""
+    rng = np.random.default_rng(seed)
+    pre, climb, tail, gap = 24, 24, 36, 40
+    per = pre + climb + tail + gap
+    n = n_storms * per
+    stage = np.full(n, 1.0)
+    qpf = np.zeros(n)
+    rain = np.zeros(n)
+    real = np.zeros(n, dtype=bool)
+    for k in range(n_storms):
+        s = k * per + gap
+        qpf[s:s + pre] = rng.uniform(0.25, 0.35, pre)
+        rain[s:s + pre] = rng.uniform(0.05, 0.15, pre)
+        qpf[s + pre:s + pre + climb + tail] = 0.05
+        peak = 2.4 if k % 2 == 0 else 1.6
+        c0 = s + pre
+        stage[c0:c0 + climb] = np.linspace(1.0, peak, climb)
+        stage[c0 + climb:c0 + climb + tail] = np.linspace(peak, 1.0, tail)
+        if k % 2 == 0:
+            real[c0:c0 + climb] = True
+    stage += rng.normal(0, 0.004, n)
+    df = pd.DataFrame({"ts": TS0 + np.arange(n) * 300.0, "stage_ft": stage,
+                       "qpf_6h_in": qpf, "rain_1h_in": rain})
+    return df, real
+
+
+def test_the_model_stays_up_through_a_climb_the_rain_inputs_no_longer_describe():
+    """2026-12-14 19:00: the 6 h forecast fell 0.33 -> 0.11 in and the probability went
+    100 % -> 0 while the creek climbed 4.4 in to its crest. Mid-climb rows of a storm
+    heading for Warning must read high on stage history alone, and the decoys low."""
+    df, real = _climbs_after_the_rain()
+    with tempfile.TemporaryDirectory() as d:
+        result = t.train(df, Path(d))
+        assert result is not None
+        booster, meta = t.load_artifact(Path(d), result.version)
+    x, _, _ = t.build_matrix(df.sort_values("ts").reset_index(drop=True))
+    import xgboost as xgb
+    p = t.correct_for_class_weight(booster.predict(xgb.DMatrix(x[meta["feature_columns"]])),
+                                   meta["scale_pos_weight"])
+    stage = df["stage_ft"].to_numpy()
+    change = x["stage_change_1h_in"].to_numpy()
+    # Mid-climb: an hour of rise behind it (so the history is measurable), still below
+    # Warning, the forecast already down to 0.05 in.
+    mid = real & (change > 3.0) & (stage < WARNING_STAGE_FT - 0.1)
+    decoy_mid = ~real & (change > 2.0) & (df["qpf_6h_in"].to_numpy() <= 0.05)
+    assert mid.sum() >= 20 and decoy_mid.sum() >= 20
+    assert np.median(p[mid]) > 0.5, f"mid-climb median {np.median(p[mid]):.2f}"
+    assert np.median(p[decoy_mid]) < 0.3, f"decoy median {np.median(p[decoy_mid]):.2f}"
+
+
 def test_class_weight_correction_restores_honest_odds():
     # w times the positives means w times the odds: 50 % at w=34 is really ~2.9 %.
     assert abs(t.correct_for_class_weight(0.5, 34.0) - 1 / 35) < 1e-9

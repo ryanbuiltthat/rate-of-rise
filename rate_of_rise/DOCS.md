@@ -445,7 +445,9 @@ storm, and a row-level split would test the model on the storm it learned from. 
 own recent movement is an input (*Creek Stage Change 1h*, *Creek Stage Above 6h Low*, both
 also published) — without it, the rows just after a crest, still raining, looked like the
 start of the next rise. Fitted on rises of an inch or two from a creek near 1 ft, these say
-nothing about what the creek does out of its banks.
+nothing about what the creek does out of its banks. The flood model has had the same two
+inputs since 0.28.6: without them it fell to ~0 % mid-climb once the rain and the forecast
+went quiet.
 
 **Predicted crest (0.25.0).** *Creek Predicted Crest* is how high the creek is expected to
 get within the next 3 h, in feet. *Creek Time to Crest* is how many minutes away that is.
