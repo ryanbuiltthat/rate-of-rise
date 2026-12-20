@@ -3,6 +3,28 @@
 All notable changes to the **Rate of Rise** add-on are documented here.
 The version matches `version:` in `config.yaml`; bump it to trigger the GUI Update button.
 
+## 0.28.7
+
+- **A candidate is now compared with the active model on the same storms.** The nightly
+  report scored a candidate only at the 50 % cut-off, and set its numbers beside the active
+  model's from the night *that* model was trained, which is a different set of rows. On
+  2026-12-20 the first candidate with 0.28.6's creek inputs ranked rows better (AUC 0.91
+  against 0.89), but at 50 % it caught 30 % of held-out positives with 27 % false alarms,
+  against 55 % and 10 % for the active model. It still read "ready to promote". Each
+  candidate's metrics now also carry:
+  - `watch_hit_rate` / `watch_false_alarm_rate`: the same two numbers at the 20 % Watch
+    cut-off, where an early warning is raised. After the class-weight correction, 50 %
+    asks the raw model for about 98 % confidence.
+  - `active_same_test`: the active model scored on exactly the candidate's held-out rows,
+    at both cut-offs, with its AUC. An active model trained on fewer inputs is scored on
+    its own.
+  - `top_inputs`: the inputs the model leans on most, by share of split gain.
+- **A candidate that is worse on both counts is no longer "ready".** If it catches fewer
+  held-out positives *and* false-alarms more than the active model on the same rows, at
+  both Watch and Warning, `candidate_ready` stays off and the reason says by how much. A
+  trade (more caught but noisier, or quieter but fewer caught) still reads ready and is
+  left to you. All of this is reporting: nothing promotes itself, and alerts are unchanged.
+
 ## 0.28.6
 
 - **The flood model now sees the creek climbing, not only the rain.** It had no input

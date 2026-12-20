@@ -411,7 +411,11 @@ stay placeholders.
 when a candidate clears low starting bars on its held-out split: at least 3 positives,
 AUC ≥ 0.60, hit rate ≥ 20 %, false-alarm rate ≤ 80 % (`READY_*` in `app/registry.py`).
 Its `candidate_ready_reason` attribute names the bar a candidate missed, or summarizes
-the one that passed. The `creek_candidate_ready` automation in `creek_warning.yaml` pushes
+the one that passed. Since 0.28.7 a candidate's metrics also hold the hit and false-alarm
+rates at the 20 % Watch cut-off (`watch_*`), the active model scored on the same held-out
+rows (`active_same_test`), and the inputs it leans on most (`top_inputs`). A candidate that
+catches less and false-alarms more than the active model on those rows, at both Watch and
+Warning, is not ready even if it clears the bars. The `creek_candidate_ready` automation in `creek_warning.yaml` pushes
 once per ready candidate. Promotion stays a button press.
 
 **Shadow mode (0.23.0).** With `ml_drives_alerts` off (the default) the alert tiers use the

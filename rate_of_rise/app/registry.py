@@ -105,8 +105,40 @@ def promotion_readiness(metrics: dict | None) -> tuple[bool, str]:
     if fa is None or float(fa) > READY_MAX_FALSE_ALARM_RATE:
         shown = "undefined" if fa is None else f"{float(fa):.0%}"
         return False, f"false-alarm rate {shown} > {READY_MAX_FALSE_ALARM_RATE:.0%}"
-    return True, (f"caught {hit:.0%} of {positives} held-out positives, "
-                  f"{float(fa):.0%} false alarms, AUC {auc:.2f}")
+    summary = (f"caught {hit:.0%} of {positives} held-out positives, "
+               f"{float(fa):.0%} false alarms, AUC {auc:.2f}")
+    worse = _worse_than_active(m)
+    if worse:
+        return False, f"{summary}; {worse}"
+    return True, summary
+
+
+def _worse_than_active(m: dict) -> str | None:
+    """Why the candidate is worse than the active model on the same held-out rows, or None.
+
+    Clearing the bars above says a candidate is usable, not that it beats what is already
+    driving alerts. gbm-20261220T080130Z cleared them (30 % caught, 27 % false alarms)
+    while the active model had caught 55 % with 10 % false alarms on the same storms. Only
+    a candidate that catches less *and* false-alarms more, at both the Warning and the Watch
+    cut-offs, is held back here: a trade between the two is a judgement for the operator,
+    and the comparison is in the metrics for them to make it.
+    """
+    active = m.get("active_same_test")
+    if not isinstance(active, dict):
+        return None
+
+    def worse_at(prefix: str) -> bool:
+        hit, a_hit = m.get(f"{prefix}hit_rate"), active.get(f"{prefix}hit_rate")
+        fa, a_fa = m.get(f"{prefix}false_alarm_rate"), active.get(f"{prefix}false_alarm_rate")
+        if hit is None or a_hit is None or fa is None or a_fa is None:
+            return False
+        return float(hit) < float(a_hit) and float(fa) > float(a_fa)
+
+    if not (worse_at("") and worse_at("watch_")):
+        return None
+    return (f"worse than active {active.get('version')} on the same rows "
+            f"(it caught {float(active['hit_rate']):.0%} with "
+            f"{float(active['false_alarm_rate']):.0%} false alarms)")
 
 
 def _validation_caveat(metrics: dict) -> str:

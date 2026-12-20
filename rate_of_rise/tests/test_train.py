@@ -8,12 +8,14 @@ docstring for where that stands.
 
 Run: python rate_of_rise/tests/test_train.py
 """
+import json
 import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import xgboost as xgb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -350,6 +352,66 @@ def test_train_end_to_end_produces_a_loadable_artifact_with_sane_metrics():
         assert meta["feature_columns"] == list(t.FEATURE_COLUMNS)
         assert meta["horizon_minutes"] == t.HORIZON_MINUTES
         assert meta["scale_pos_weight"] > 1.0, "inference needs it to undo the weighting"
+
+
+
+def test_metrics_report_the_watch_cut_off_and_the_inputs_leaned_on():
+    """Hit and false-alarm rates at 50 % alone hid gbm-20261220T080130Z's trade: AUC up,
+    skill down at the one cut-off reported. The Watch cut-off and the inputs the model
+    leans on are now in the metrics too."""
+    with tempfile.TemporaryDirectory() as d:
+        m = t.train(_synthetic_storms(), Path(d)).metrics
+    assert 0.0 <= m["watch_hit_rate"] <= 1.0
+    # A lower cut-off flags at least every row the higher one did.
+    assert m["watch_hit_rate"] >= m["hit_rate"]
+    assert m["watch_false_alarm_rate"] is None or 0.0 <= m["watch_false_alarm_rate"] <= 1.0
+    assert m["top_inputs"] and len(m["top_inputs"]) <= t.TOP_INPUTS
+    name, share = m["top_inputs"][0].rsplit(" ", 1)
+    assert name in t.FEATURE_COLUMNS and share.endswith("%"), m["top_inputs"]
+    # Nothing active, nothing to compare against.
+    assert "active_same_test" not in m
+
+
+def test_the_active_model_is_scored_on_the_candidates_held_out_rows():
+    df = _synthetic_storms()
+    with tempfile.TemporaryDirectory() as d:
+        data_dir = Path(d)
+        first = t.train(df, data_dir)
+        second = t.train(df, data_dir, active_version=first.version)
+    same = second.metrics["active_same_test"]
+    assert same["version"] == first.version
+    # Same data, same deterministic fit: on the same rows the active model scores exactly
+    # what the candidate does, which is the point -- the numbers are comparable.
+    for key in ("hit_rate", "false_alarm_rate", "watch_hit_rate",
+                "watch_false_alarm_rate", "roc_auc"):
+        assert same[key] == second.metrics[key], (key, same, second.metrics)
+
+
+def test_an_active_model_from_before_an_input_was_added_is_still_compared():
+    """The 12/19 active model reads 49 columns; a 0.28.6 candidate's test rows carry 51.
+    The active model is scored on its own columns."""
+    df = _synthetic_storms()
+    with tempfile.TemporaryDirectory() as d:
+        data_dir = Path(d)
+        old = t.train(df, data_dir)
+        meta_path = data_dir / "models" / f"model-{old.version}.meta.json"
+        meta = json.loads(meta_path.read_text())
+        meta["feature_columns"] = meta["feature_columns"][:-2]
+        meta_path.write_text(json.dumps(meta))
+        booster, _ = t.load_artifact(data_dir, old.version)
+        # Refit the old artifact on the narrower columns so it really expects 49 inputs.
+        x, y, _ts = t.build_matrix(df.sort_values("ts").reset_index(drop=True))
+        narrow = xgb.train({"objective": "binary:logistic", "max_depth": 3},
+                           xgb.DMatrix(x[meta["feature_columns"]], label=y), 10)
+        narrow.save_model(str(data_dir / "models" / f"model-{old.version}.json"))
+        result = t.train(df, data_dir, active_version=old.version)
+    assert result.metrics["active_same_test"]["version"] == old.version
+
+
+def test_a_missing_active_artifact_does_not_stop_the_retrain():
+    with tempfile.TemporaryDirectory() as d:
+        result = t.train(_synthetic_storms(), Path(d), active_version="gbm-gone")
+    assert result is not None and "active_same_test" not in result.metrics
 
 
 def test_train_test_split_has_no_rows_inside_the_embargo():
