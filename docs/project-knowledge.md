@@ -5,8 +5,11 @@ The [spec](../creek-flood-warning-spec.md) is the source of truth for *what is b
 built*; this file covers *how the system fits together, what the conventions are, and
 which mistakes have already been made and paid for*.
 
-Current state: add-on **v0.25.0**. Alerts use the threshold estimate. The flood model runs
-in shadow (`ml_drives_alerts` off), and the rise and crest models are informational.
+Current state: add-on **v0.28.5**. Alerts come from the tier rules (stage, rate of rise
+confirmed by the hourly change, rainfall, NWS). The flood model can add tiers only with
+`ml_drives_alerts` on (default off; check the live options), and a high probability is
+held at Warning unless stage or a trustworthy crest agrees. The rise and crest models
+are informational.
 
 ---
 
@@ -385,38 +388,54 @@ Rules that follow:
 
 ## 9. Open items
 
-**Blocked on hardware/field work:** rain-on-snow validation (#10, needs a winter event).
-The surveyed datum (#5) and WH51 dry/saturated calibration (#7) are both **resolved** —
-creekbed to sensor face is 1105 mm, both probes are calibrated at their burial spots, and
-stage-based/soil-moisture tier thresholds (#8) are no longer waiting on either; #8 still
-wants a hand-edit against real storm data once there's enough to review.
+*Reviewed 2026-12-20 against add-on 0.28.5 and the Home Assistant audit of 2026-10-16.
+Items marked "live" describe the running system as last checked, not the repo.*
 
-**Blocked on data:** API recession constant `k` (#9) and all forecast/rainfall tier
-thresholds want fitting against real storms — which is what the storm event log and
-annotations exist to accumulate. `min_events_for_ml` (10) has now been **cleared** — the
-storm log passed it — so retrain produces real candidates. Clearing that gate is not the
-same as having a trustworthy model: with a record this short the held-out split still
-lands single-class, which is why promote warns rather than reassures. The rise and crest
-models don't share that wait. They do share a ceiling: every rise on record is inches, so
-a crest predicted near the bank is an extrapolation until a bigger storm is recorded
-(`beyond_training` says when).
+**Blocked on weather:** rain-on-snow validation (#10, needs a winter event). The datum
+(#5) and WH51 calibration (#7) are resolved, but the soil probes are now out of service
+(0.28.5), so the soil route to Advisory is dead and a 24 h QPF of 1.25 in raises it alone.
+Tier thresholds (#8) are still hand-set constants. The record now has storms that reached
+them (9/27 1.84 ft, 10/11 2.28 ft, 11/12 2.9 ft, 11/26), so a hand review against those
+is possible now rather than waiting.
 
-**Next on the modeling path (spec E.4):** a duration model ("for how long"), and, once
-the crest model has stayed `trustworthy` across several refits, letting a predicted crest
-raise a Watch with lead time behind a switch like `ml_drives_alerts`.
+**Blocked on data:** the API recession constant `k` (#9) and the forecast/rainfall
+thresholds still want more storms. The flood model has real positives now, but the
+nightly retrain rests on two storms (11/12 and 11/26). Replayed on 0.28.5's labels, all
+ten retrains from 11/20 to 12/05 pass the gate (AUC 0.99, 31–63 % of held-out positives
+caught). Watch the next few nights' metrics before promoting.
 
-**Available to build:** a tier hold across a stage dropout (#14's residual); more upstream
-PWS stations (#4 — two configured, spec wants 3–5, and with two, one dropout halves the
-sample). #2 is now closed — see `docs/open-questions.md` for why its per-gauge-threshold
-residual isn't tracked as pending work.
+**Check against the 11/12 storm (#18):** the creek reached 2.9 ft, inside the last foot
+below the bank (Emergency 2.5 ft, bank top 3.69 ft). That is the first storm that can
+show whether the predicted crest is right where it matters: compare the crest and
+time-to-crest the card showed an hour or two before against the recorded peak.
+`beyond_training` should now be false up to about 2.9 ft.
 
-**Merged, not yet on the node:** adaptive crest sampling (#15) is on `main` and CI has
-regenerated `firmware.hex`, but the node on the pole still runs the fixed 60 s firmware
-until someone presses "Push Node Firmware" on the gateway. This is the standing shape of
-every node change — code on `main` is not code on the creek — and it is worth checking
-before concluding the node is misbehaving. Two follow-ups are deliberately not in it:
-surfacing the payload's new `fast` flag as a gateway entity, and restoring the regression
-test that enforced node threshold below the add-on's `WARNING_RATE_OF_RISE_IN_MIN`.
+**Next on the modeling path (spec E.4):** a duration model ("for how long"), still not
+started. A predicted crest can already help confirm Emergency when the crest model is
+`trustworthy` (0.27.2). Letting it raise a Watch with lead time on its own is not built.
+
+**Available to build:** a tier hold when the radar loses its target while the link is up
+(#14's residual). 0.24.2 already holds the last stage when the node is offline, so only
+lost targets (debris, foam, turbulence) remain, with the 30-minute `stage_stale` watchdog as
+the only backstop. Also more upstream PWS stations (#4: two are configured, the spec wants
+3–5).
+
+**Docs that contradict the field:** open-questions #16 says the pole was raised. As of
+2026-10-16 it had not been: the mount is still 1105 mm and the blind zone starts at
+37.6 in of depth, about 6.65 in below bank top. Open-questions #15 still says adaptive
+crest sampling waits on a push. It has been on the node since the late-September OTAs,
+and both follow-ups are done (the `Creek Node Fast Sampling` entity and
+`test_fast_mode_still_engages_before_a_warning_is_plausible`). Code on `main` is still not
+code on the creek: check what the node runs before concluding it is misbehaving.
+
+**Live settings to check:** `ml_drives_alerts` defaults to off, but it was **on** in the
+live add-on options on 2026-10-16. The promoted model sent a false Warning that morning
+and alerts were paused. Check the live options before describing what drives the tiers.
+After Google's late-November gauge switch (0.28.3), look for `Google Flood gauge set
+changed` in the log to confirm the switch was picked up.
+
+**Node reliability:** the node hung again on 10/13 (25 min, watchdog reset, saturated
+air), after the 10/4 power-connector fix. That fix may not be the whole story.
 
 **Standing caveat for anything user-facing:** NWS/NOAA remains the real alerting path.
 This system is a data-collection and early-warning aid whose thresholds are not yet
