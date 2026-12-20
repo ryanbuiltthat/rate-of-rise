@@ -142,6 +142,14 @@ FEATURE_COLUMNS = (
     # trend rather than the gauge count.
     "google_flash_flood_likely", "google_flash_flood_highly_likely",
     "google_flash_flood_events",
+    # The creek's own recent movement, as rise.py and crest.py have used since 0.24.0:
+    # change over the last hour and height above the 6 h low, in inches. Without them the
+    # model read a storm almost entirely through rain and forecast inputs, so when those
+    # went quiet it fell to ~0 % while the creek was still climbing: on 2026-12-14 one NWS
+    # grid update cut the 6 h forecast 0.33 -> 0.11 in at 19:00 and the probability went
+    # 100 % -> 0 in five minutes, with the creek 4.4 in below a crest two hours away.
+    # build_matrix recomputes both from accepted stage, so rows from before 0.24.0 count.
+    "stage_change_1h_in", "stage_above_6h_low_in",
 )
 # Cast to 0/1 before handing to xgboost; everything else is already numeric-or-NaN.
 BOOL_COLUMNS = ("ponding_flag", "rain_on_snow_flag")
@@ -212,6 +220,16 @@ def implausible_stage_mask(df):
     return pd.Series(mask, index=df.index)
 
 
+def _stage_ok(df):
+    """Rows whose stage reading counts: the creek node was reporting and the reading is
+    physically plausible. Shared by the labels and the stage-history features so both see
+    the same accepted stage."""
+    ok = ~implausible_stage_mask(df)
+    if "creek_node_online" in df:
+        ok &= ~df["creek_node_online"].astype("boolean").eq(False).fillna(False)
+    return ok
+
+
 def _danger_now(df):
     """Row-wise Warning condition — the un-shifted signal `label_forward` looks ahead
     over. Matches tiers.py's own Warning rule so a tuned threshold and a retrained
@@ -242,9 +260,7 @@ def _danger_now(df):
     stage = _num(df, "stage_ft")
     rose_on_the_hour = pd.Series(False, index=df.index)
     if stage is not None:
-        ok = ~implausible_stage_mask(df)
-        if "creek_node_online" in df:
-            ok &= ~df["creek_node_online"].astype("boolean").eq(False).fillna(False)
+        ok = _stage_ok(df)
         danger = danger | ((stage >= WARNING_STAGE_FT) & ok).fillna(False)
         accepted = stage.where(ok).to_numpy(dtype=float)
         change, _ = stage_history_features(df["ts"].to_numpy(dtype=float), accepted)
@@ -319,6 +335,16 @@ def build_matrix(df):
     bad = implausible_stage_mask(df).to_numpy()
     x.loc[bad, "stage_ft"] = np.nan
     x.loc[bad, "rate_of_rise_in_min"] = np.nan
+    # Stage history from accepted stage, as rise.feature_frame does: the stored columns
+    # start at 0.24.0, and one definition covers old and new rows. Live inference reads
+    # FeatureBuilder's values, computed by the same stage_history_features on the same
+    # accepted readings, so training and inference cannot disagree on what they mean.
+    stage = _num(df, "stage_ft")
+    if stage is not None:
+        accepted = stage.where(_stage_ok(df)).to_numpy(dtype=float)
+        change, above = stage_history_features(df["ts"].to_numpy(dtype=float), accepted)
+        x["stage_change_1h_in"] = change
+        x["stage_above_6h_low_in"] = above
     y = label_forward(df)
     keep = _trainable(df)
     return x[keep].reset_index(drop=True), y[keep], df["ts"].to_numpy()[keep]

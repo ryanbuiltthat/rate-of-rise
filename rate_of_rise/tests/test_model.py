@@ -224,6 +224,55 @@ def test_inference_undoes_the_class_weighting():
     assert abs(got - raw / (raw + w * (1 - raw))) < 1e-9 and got < raw
 
 
+def test_the_live_rows_stage_history_reaches_the_model():
+    """0.28.6: FeatureBuilder's stage_change_1h_in / stage_above_6h_low_in are model inputs.
+    The artifact names them, and a live row's values are what the booster is handed."""
+    d = Path(tempfile.mkdtemp())
+    registry = ModelRegistry(d)
+    result = _trained_artifact(d)
+    registry.set_candidate(result.version, result.metrics)
+    art = Model(Config(), registry, d)._shadow
+    cols = art.meta["feature_columns"]
+    assert "stage_change_1h_in" in cols and "stage_above_6h_low_in" in cols
+    seen = {}
+    real_predict = art.booster.predict
+    def spy(dm):
+        seen.update(zip(dm.feature_names, dm.get_data().toarray()[0]))
+        return real_predict(dm)
+    art.booster.predict = spy
+    art.probability(row(stage_ft=1.6, stage_change_1h_in=2.5, stage_above_6h_low_in=6.0))
+    assert seen["stage_change_1h_in"] == 2.5 and seen["stage_above_6h_low_in"] == 6.0
+
+
+def test_an_artifact_from_before_the_stage_history_inputs_still_answers():
+    """The model promoted before updating to 0.28.6 was trained without the two inputs.
+    Inference follows the artifact's own column list, so it keeps driving the tiers
+    unchanged until a new candidate is promoted."""
+    import json
+    import xgboost as xgb
+    d = Path(tempfile.mkdtemp())
+    old_cols = [c for c in t.FEATURE_COLUMNS
+                if c not in ("stage_change_1h_in", "stage_above_6h_low_in")]
+    rng = np.random.default_rng(5)
+    x = pd.DataFrame(rng.normal(size=(200, len(old_cols))), columns=old_cols)
+    y = (x["stage_ft"] > 0.5).astype(int)
+    booster = xgb.train({"objective": "binary:logistic"}, xgb.DMatrix(x, label=y), 10)
+    version = "gbm-20261219T080408Z"
+    models = d / "models"
+    models.mkdir(parents=True)
+    booster.save_model(str(models / f"model-{version}.json"))
+    (models / f"model-{version}.meta.json").write_text(json.dumps(
+        {"version": version, "horizon_minutes": t.HORIZON_MINUTES,
+         "feature_columns": old_cols, "scale_pos_weight": 1.0}))
+    registry = ModelRegistry(d)
+    registry.set_candidate(version, {"test_positives": 5, "hit_rate": 0.5, "roc_auc": 0.9})
+    registry.promote()
+    registry.set_event_count(Config().min_events_for_ml)
+    pred = Model(DRIVES, registry, d).predict(row(stage_ft=1.6, stage_change_1h_in=2.5))
+    assert pred.method == f"ml:{version}"
+    assert 0.0 <= pred.flood_probability <= 1.0
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:
