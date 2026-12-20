@@ -83,8 +83,9 @@ from sklearn.metrics import precision_score, recall_score, roc_auc_score
 
 from .config import Config
 from .features import stage_history_features
-from .tiers import (WARNING_RATE_OF_RISE_CONFIRM_SAMPLES, WARNING_RATE_OF_RISE_IN_MIN,
-                    WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN, WARNING_STAGE_FT)
+from .tiers import (WARNING_PROBABILITY, WARNING_RATE_OF_RISE_CONFIRM_SAMPLES,
+                    WARNING_RATE_OF_RISE_IN_MIN, WARNING_RATE_OF_RISE_MIN_1H_CHANGE_IN,
+                    WARNING_STAGE_FT, WATCH_PROBABILITY)
 
 log = logging.getLogger("app.train")
 
@@ -366,6 +367,60 @@ def _chronological_split(x, y, ts):
     return x[train_mask], y[train_mask], x[test_mask], y[test_mask]
 
 
+def _cutoff_metrics(y_test, proba, cutoff: float) -> dict:
+    """Hit rate and false-alarm rate at one probability cut-off. The false-alarm rate is
+    None, not 0.0, when nothing was flagged (see _skill_metrics)."""
+    pred = (np.asarray(proba) >= cutoff).astype(int)
+    hit = round(float(recall_score(y_test, pred, zero_division=0)), 3)
+    fa = (round(float(1 - precision_score(y_test, pred, zero_division=0)), 3)
+          if pred.sum() else None)
+    return {"hit_rate": hit, "false_alarm_rate": fa}
+
+
+def _active_on_same_test(data_dir: Path, version: str | None, x_test, y_test) -> dict | None:
+    """The active model scored on the candidate's held-out rows.
+
+    The active model's own metrics came from the test split of the night it was trained,
+    so comparing them with a candidate's compares two different sets of rows. This scores
+    it on exactly the rows the candidate was scored on, with its own feature columns (an
+    older artifact simply reads fewer of them), so the two can be compared directly.
+    None when there is nothing to compare: no active model, an unreadable artifact, or a
+    single-class test split.
+    """
+    if not version or len(y_test) == 0 or len(set(y_test)) < 2:
+        return None
+    booster, meta = load_artifact(data_dir, version)
+    if booster is None:
+        return None
+    columns = meta.get("feature_columns") or list(FEATURE_COLUMNS)
+    x = x_test.reindex(columns=columns).astype("float64")
+    proba = correct_for_class_weight(booster.predict(xgb.DMatrix(x)),
+                                     meta.get("scale_pos_weight", 1.0))
+    warning = _cutoff_metrics(y_test, proba, WARNING_PROBABILITY)
+    watch = _cutoff_metrics(y_test, proba, WATCH_PROBABILITY)
+    return {"version": version,
+            "hit_rate": warning["hit_rate"],
+            "false_alarm_rate": warning["false_alarm_rate"],
+            "watch_hit_rate": watch["hit_rate"],
+            "watch_false_alarm_rate": watch["false_alarm_rate"],
+            "roc_auc": round(float(roc_auc_score(y_test, proba)), 3)}
+
+
+TOP_INPUTS = 8
+
+
+def _top_inputs(booster, n: int = TOP_INPUTS) -> list[str]:
+    """The inputs the booster leans on most, by share of total split gain, as
+    "name 34%" strings. Shows what a new input changed: a model that suddenly hangs most
+    of its decisions on one column is the first thing to look at when its skill moves."""
+    gain = booster.get_score(importance_type="total_gain")
+    total = sum(gain.values())
+    if not total:
+        return []
+    ranked = sorted(gain.items(), key=lambda kv: kv[1], reverse=True)[:n]
+    return [f"{name} {value / total:.0%}" for name, value in ranked]
+
+
 def _skill_metrics(booster, x_test, y_test, ts_test, danger_ts,
                    scale_pos_weight: float = 1.0) -> dict:
     """Hit rate, false-alarm rate, and mean lead time on the held-out split.
@@ -383,7 +438,7 @@ def _skill_metrics(booster, x_test, y_test, ts_test, danger_ts,
         return {"note": "test split empty after embargo"}
 
     proba = correct_for_class_weight(booster.predict(xgb.DMatrix(x_test)), scale_pos_weight)
-    pred = (proba >= 0.5).astype(int)
+    pred = (proba >= WARNING_PROBABILITY).astype(int)
 
     metrics: dict = {"test_rows": int(len(y_test)), "test_positives": int(y_test.sum())}
     if len(set(y_test)) < 2:
@@ -400,6 +455,13 @@ def _skill_metrics(booster, x_test, y_test, ts_test, danger_ts,
         metrics["false_alarm_rate"] = None
         metrics["note"] = "the model flagged no held-out row; false-alarm rate undefined"
     metrics["roc_auc"] = round(float(roc_auc_score(y_test, proba)), 3)
+    # The same two numbers at the Watch cut-off. hit_rate/false_alarm_rate above are at
+    # the Warning cut-off, which after the class-weight correction asks the raw booster for
+    # ~98 % confidence; a model can rank rows better (higher AUC) and still do worse there,
+    # as gbm-20261220T080130Z did. Watch is where an early warning is raised.
+    watch = _cutoff_metrics(y_test, proba, WATCH_PROBABILITY)
+    metrics["watch_hit_rate"] = watch["hit_rate"]
+    metrics["watch_false_alarm_rate"] = watch["false_alarm_rate"]
 
     # Lead time: for each row correctly flagged positive, how far ahead of the actual
     # onset was it? Found by walking forward from the row to the nearest later sample
@@ -419,7 +481,7 @@ def _skill_metrics(booster, x_test, y_test, ts_test, danger_ts,
     return metrics
 
 
-def train(frame, data_dir: Path) -> TrainResult | None:
+def train(frame, data_dir: Path, active_version: str | None = None) -> TrainResult | None:
     """Fit a candidate model against the dataset. None (with a logged reason) if the
     data cannot support one yet — see MIN_POSITIVE_LABELS/MIN_TRAIN_ROWS.
 
@@ -428,6 +490,9 @@ def train(frame, data_dir: Path) -> TrainResult | None:
     metrics — but does not touch the registry. Promoting a version from candidate
     to active is a human decision (the dashboard's Promote button /
     `ModelRegistry.promote`), not something a nightly job should do to itself.
+
+    With `active_version`, the active model is also scored on the candidate's held-out
+    rows (metrics["active_same_test"]), so the two can be compared on the same storms.
     """
     frame = frame.sort_values("ts").reset_index(drop=True)
     x, y, ts = build_matrix(frame)
@@ -464,7 +529,11 @@ def train(frame, data_dir: Path) -> TrainResult | None:
 
     metrics = _skill_metrics(booster, x_test, y_test, ts_test, danger_ts, weight)
     metrics.update({"horizon_minutes": HORIZON_MINUTES,
-                    "train_rows": int(len(x_train)), "train_positives": n_pos})
+                    "train_rows": int(len(x_train)), "train_positives": n_pos,
+                    "top_inputs": _top_inputs(booster)})
+    same_test = _active_on_same_test(data_dir, active_version, x_test, y_test)
+    if same_test is not None:
+        metrics["active_same_test"] = same_test
 
     version = datetime.now(timezone.utc).strftime("gbm-%Y%m%dT%H%M%SZ")
     models_dir = data_dir / "models"

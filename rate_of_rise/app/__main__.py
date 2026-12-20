@@ -174,7 +174,7 @@ def _retrain(cfg: Config, dataset: DatasetWriter, registry: ModelRegistry,
     """
     if model.event_count() < cfg.min_events_for_ml:
         return f"skipped (events={model.event_count()} < min_events_for_ml={cfg.min_events_for_ml})"
-    result = train.train(dataset.frame(), data_dir)
+    result = train.train(dataset.frame(), data_dir, registry.active_version)
     if result is None:
         # Expected, not an error, until real storms give the label positive examples —
         # see train.py's module docstring. The event count alone does not guarantee that;

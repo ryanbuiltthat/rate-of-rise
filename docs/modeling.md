@@ -88,7 +88,10 @@ independent episodes they rest on, because with a handful of storms the numbers 
 
 A new model never promotes itself. A candidate is shadowed only once it has been scored
 against held-out data and caught something there (`registry.is_validated`: it needs a
-nonzero hit rate, not only an AUC). Promotion and rollback are explicit commands, and
+nonzero hit rate, not only an AUC). Since 0.28.7 the active model is also scored on each
+candidate's held-out rows, at the Watch (20 %) and Warning (50 %) cut-offs, so the two are
+compared on the same storms; a candidate behind on hits and false alarms at both is not
+marked ready. Promotion and rollback are explicit commands, and
 `min_events_for_ml` (default 10 storms) must be met before a promoted model can drive
 alerts.
 

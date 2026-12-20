@@ -252,6 +252,38 @@ def test_the_2026_09_24_zero_hit_model_is_not_ready():
     assert not ready
 
 
+
+# gbm-20261220T080130Z and the active gbm-20261219T080408Z on the same held-out rows.
+BEHIND_ACTIVE = dict(READY, hit_rate=0.295, false_alarm_rate=0.271,
+                     watch_hit_rate=0.4, watch_false_alarm_rate=0.35,
+                     active_same_test={"version": "gbm-20261219T080408Z",
+                                       "hit_rate": 0.553, "false_alarm_rate": 0.097,
+                                       "watch_hit_rate": 0.62, "watch_false_alarm_rate": 0.2,
+                                       "roc_auc": 0.893})
+
+
+def test_a_candidate_worse_than_active_on_the_same_rows_is_not_ready():
+    ready, reason = promotion_readiness(BEHIND_ACTIVE)
+    assert not ready
+    assert "worse than active gbm-20261219T080408Z" in reason, reason
+    assert "55%" in reason and "10%" in reason, reason
+
+
+def test_a_trade_between_hits_and_false_alarms_is_left_to_the_operator():
+    # Catches more at Watch, even though it is behind at Warning.
+    trade = dict(BEHIND_ACTIVE, watch_hit_rate=0.7)
+    assert promotion_readiness(trade)[0]
+    # Catches less but alarms less too.
+    quieter = dict(BEHIND_ACTIVE, false_alarm_rate=0.05)
+    assert promotion_readiness(quieter)[0]
+
+
+def test_metrics_without_a_comparison_are_judged_as_before():
+    assert promotion_readiness(READY)[0]
+    missing_watch = dict(BEHIND_ACTIVE, watch_hit_rate=None)
+    assert promotion_readiness(missing_watch)[0]
+
+
 def test_promoting_clears_readiness():
     reg, _ = fresh_registry()
     reg.set_candidate("gbm-good", READY)

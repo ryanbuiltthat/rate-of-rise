@@ -35,7 +35,7 @@ class _Dataset:
 def _run(registry, metrics, version):
     tmp = Path(tempfile.mkdtemp())
     real = service.train.train
-    service.train.train = lambda frame, data_dir: SimpleNamespace(
+    service.train.train = lambda frame, data_dir, active_version=None: SimpleNamespace(
         version=version, metrics=metrics, model_path=tmp / "m", meta_path=tmp / "mm")
     try:
         cfg = SimpleNamespace(min_events_for_ml=10)
