@@ -213,8 +213,8 @@ short list of real engineering work that is known, scoped, and deliberately not 
   **UPDATE 2026-12-20 — it is on the pole.** The "push pending" note above is history. The
   noise problem in the 2026-09-30 update was itself seen in stage history from the node on
   the pole: 5 s cadence for most of 9/27. That cadence only exists in this firmware. The
-  noise fix went out with the later late-September and 2026-10-05 Push Node Firmware
-  runs. Code on `main` still isn't code on the creek, so check the node's cadence before
+  noise fix (#46) was on the node by 2026-10-01, when fast mode fell back to brief blips.
+  Code on `main` still isn't code on the creek, so check the node's cadence before
   assuming any later node change is live.
 
 
