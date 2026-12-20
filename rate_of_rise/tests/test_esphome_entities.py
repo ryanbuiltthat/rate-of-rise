@@ -683,6 +683,58 @@ def test_battery_is_read_before_the_radar_rail_comes_up():
     assert battery < radar, "loop() reads the battery after powering the radar rail"
 
 
+
+# ─── Gateway radio self-recovery (2026-12-20) ────────────────────────────────────────────
+# On 2026-12-18 the gateway stayed online but heard nothing for 3.7 h while the node kept
+# transmitting, and only a gateway restart brought the radio back. The gateway now resets its
+# own radio after a silence.
+
+V2_GATEWAY_BASE = ROOT / "firmware" / "esp32s3_feather_gateway" / "gateway.base.yaml"
+
+
+def _method_body(src: str, signature: str) -> str:
+    start = src.index(signature)
+    depth = 0
+    for i in range(src.index("{", start), len(src)):
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        if depth == 0:
+            return src[start:i + 1]
+    raise AssertionError(f"unbalanced braces after {signature!r}")
+
+
+def test_gateway_resets_its_radio_after_a_silence():
+    gateway = GATEWAY_H.read_text(encoding="utf-8")
+    loop = _method_body(gateway, "void loop() override")
+    assert "recover_radio_()" in loop, "loop() never tries to recover a deaf radio"
+    assert "radio_recovery_timeout_ms_" in loop, "recovery is not tied to the silence timeout"
+    recover = _method_body(gateway, "void recover_radio_()")
+    assert "start_radio_()" in recover, "recovery does not restart the radio"
+    assert "detachInterrupt(" in recover, "recovery re-attaches the interrupt without detaching"
+    assert "mark_failed" not in recover, "a failed recovery must retry later, not give up"
+    start = _method_body(gateway, "RadioStart start_radio_()")
+    assert "reset_pin_" in start and "initialize(" in start and "encrypt(" in start, (
+        "start_radio_() must pulse reset, initialize and restore encryption")
+
+
+def test_radio_recovery_never_runs_during_an_ota():
+    """The fetch, the armed window and the transfer all need the radio exactly as it is."""
+    loop = _method_body(GATEWAY_H.read_text(encoding="utf-8"), "void loop() override")
+    guard = loop[loop.rindex("if", 0, loop.index("this->recover_radio_()")):]
+    for flag in ("ota_fetching_", "ota_armed_", "ota_active_"):
+        assert f"!this->{flag}" in guard, f"recovery can fire while {flag} is set"
+
+
+def test_radio_recovery_is_configurable_and_counted():
+    py = GATEWAY_PY.read_text(encoding="utf-8")
+    assert '"radio_recovery_timeout"' in py and '"radio_recoveries"' in py
+    assert re.search(r'CONF_RADIO_RECOVERY_TIMEOUT, default="10min"', py), (
+        "the recovery timeout should default to 10 min")
+    ids = gateway_entity_ids()
+    assert ids.get("Radio Recoveries") == "sensor.creek_gateway_radio_recoveries", ids
+    assert "radio_recoveries:" in V2_GATEWAY_BASE.read_text(encoding="utf-8"), (
+        "the v2 gateway shares the component and should publish the count too")
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

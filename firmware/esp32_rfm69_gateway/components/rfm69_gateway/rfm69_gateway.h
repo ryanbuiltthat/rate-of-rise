@@ -150,6 +150,11 @@ class Rfm69Gateway : public Component {
         encryption_key_(std::move(encryption_key)) {}
 
   void set_node_timeout(uint32_t timeout_ms) { this->node_timeout_ms_ = timeout_ms; }
+  // 0 turns the self-recovery off. See recover_radio_().
+  void set_radio_recovery_timeout(uint32_t timeout_ms) {
+    this->radio_recovery_timeout_ms_ = timeout_ms;
+  }
+  void set_radio_recoveries_sensor(sensor::Sensor *s) { this->radio_recoveries_sensor_ = s; }
   void set_distance_sensor(sensor::Sensor *s) { this->distance_sensor_ = s; }
   void set_battery_sensor(sensor::Sensor *s) { this->battery_sensor_ = s; }
   void set_rssi_sensor(sensor::Sensor *s) { this->rssi_sensor_ = s; }
@@ -372,6 +377,93 @@ class Rfm69Gateway : public Component {
     this->scan_pin_permutations_();
   }
 
+  enum class RadioStart : uint8_t { OK, INIT_FAILED, NOT_ANSWERING };
+
+  // Brings the radio up from whatever state it is in: hardware reset, initialize(), power and
+  // encryption. setup() runs it once at boot and recover_radio_() runs it again on a radio
+  // that has gone deaf. The caller handles failure: setup() diagnoses and gives up,
+  // recover_radio_() tries again later.
+  RadioStart start_radio_() {
+    // Optional hardware reset, per SX1231H: hold RESET high >=100 us, release, wait 5 ms before
+    // any SPI access. RESET is active HIGH, so the pin idles LOW afterwards. The reset clears
+    // every register, the FIFO and the IRQ flags, which is what a wedged receiver needs:
+    // initialize() alone rewrites the configuration but cannot be trusted to clear a stuck
+    // PayloadReady.
+    if (this->reset_pin_ >= 0) {
+      pinMode(this->reset_pin_, OUTPUT);
+      digitalWrite(this->reset_pin_, HIGH);
+      delayMicroseconds(200);
+      digitalWrite(this->reset_pin_, LOW);
+      delay(10);
+    }
+
+    if (!this->radio_.initialize(this->frequency_, this->node_id_, this->network_id_)) {
+      return RadioStart::INIT_FAILED;
+    }
+    if (this->is_rfm69hw_) {
+      this->radio_.setHighPower(true);
+    }
+    // initialize() can pass on a disconnected MISO: a floating line capacitively echoes the
+    // byte just clocked out on MOSI, so its 0xAA/0x55 sync-value readbacks "succeed" without
+    // the radio taking part. REG_VERSION is a constant the chip alone can produce, so check it
+    // before believing the radio is there.
+    if (!is_sx1231_version(this->radio_.readReg(REG_VERSION))) {
+      return RadioStart::NOT_ANSWERING;
+    }
+    this->radio_.encrypt(this->encryption_key_.c_str());
+    return RadioStart::OK;
+  }
+
+  // Radio self-recovery. On 2026-12-18 the gateway stayed online (WiFi up, uptime ticking)
+  // but received nothing for 3.7 h while the node kept transmitting; only a gateway restart
+  // brought it back. The likely mechanism is in the RFM69 library: a packet is only read when
+  // the DIO0 rising-edge interrupt has set _haveData, and with AutoRxRestart off a missed edge
+  // leaves PayloadReady (and so DIO0) high forever -- no new edge, no new packet. Whatever the
+  // cause, a restart cured it, so this does the radio half of a restart: after radio_recovery_timeout_ms_ of silence, reset the module, run
+  // initialize() again (which re-attaches the interrupt) and go back to listening.
+  //
+  // A node that is really down also produces silence, so this fires every timeout for as long
+  // as the node stays quiet. That costs about 20 ms of deafness each time, which is cheap
+  // against a gateway that never hears the node again. It never marks the component failed:
+  // a radio that will not come back is retried at the next timeout.
+  void recover_radio_() {
+    const uint32_t now = millis();
+    this->last_radio_recovery_ms_ = now;
+    // Non-blocking, like loop()'s take. The OTA flags are checked by the caller, so nothing
+    // should hold this, but if something does, try again next timeout rather than stall.
+    if (xSemaphoreTake(this->radio_mutex_, 0) != pdTRUE) {
+      return;
+    }
+    // What the radio looked like when it went deaf, for the next time someone reads the log.
+    // PAYLOADREADY set with DIO0 high is the stuck-interrupt case described above.
+    const uint8_t opmode = this->radio_.readReg(REG_OPMODE);
+    const uint8_t irqflags1 = this->radio_.readReg(REG_IRQFLAGS1);
+    const uint8_t irqflags2 = this->radio_.readReg(REG_IRQFLAGS2);
+    const int dio0 = digitalRead(this->irq_pin_);
+    ESP_LOGW(TAG,
+             "No packet for %us -- resetting the radio. OPMODE=0x%02X IRQFLAGS1=0x%02X "
+             "IRQFLAGS2=0x%02X (PAYLOADREADY=%s) DIO0=%d",
+             (unsigned) ((now - this->last_packet_ms_) / 1000), opmode, irqflags1, irqflags2,
+             (irqflags2 & RF_IRQFLAGS2_PAYLOADREADY) ? "set" : "clear", dio0);
+    // initialize() attaches the interrupt again; detach first so the re-attach starts clean.
+    detachInterrupt(digitalPinToInterrupt(this->irq_pin_));
+    const RadioStart started = this->start_radio_();
+    xSemaphoreGive(this->radio_mutex_);
+
+    this->radio_recoveries_++;
+    if (this->radio_recoveries_sensor_ != nullptr) {
+      this->radio_recoveries_sensor_->publish_state(this->radio_recoveries_);
+    }
+    if (started == RadioStart::OK) {
+      ESP_LOGW(TAG, "Radio reset and listening again (recovery %u since boot)",
+               (unsigned) this->radio_recoveries_);
+    } else {
+      ESP_LOGE(TAG, "Radio did not come back after reset (%s); trying again in %us",
+               started == RadioStart::INIT_FAILED ? "initialize() failed" : "REG_VERSION wrong",
+               (unsigned) (this->radio_recovery_timeout_ms_ / 1000));
+    }
+  }
+
   void setup() override {
     this->radio_mutex_ = xSemaphoreCreateMutex();
     if (this->radio_mutex_ == nullptr) {
@@ -399,17 +491,8 @@ class Rfm69Gateway : public Component {
     pinMode(this->cs_pin_, OUTPUT);
     digitalWrite(this->cs_pin_, HIGH);
 
-    // Optional hardware reset, per SX1231H: hold RESET high >=100 us, release, wait 5 ms before
-    // any SPI access. RESET is active HIGH, so the pin idles LOW afterwards.
-    if (this->reset_pin_ >= 0) {
-      pinMode(this->reset_pin_, OUTPUT);
-      digitalWrite(this->reset_pin_, HIGH);
-      delayMicroseconds(200);
-      digitalWrite(this->reset_pin_, LOW);
-      delay(10);
-    }
-
-    if (!this->radio_.initialize(this->frequency_, this->node_id_, this->network_id_)) {
+    const RadioStart started = this->start_radio_();
+    if (started == RadioStart::INIT_FAILED) {
       // initialize() has four distinct `return false` paths (unusable IRQ pin, two sync-value
       // readback timeouts, ModeReady timeout) and ESPHome surfaces them all as the same bare
       // "marked FAILED: unspecified". These three registers say which one tripped:
@@ -435,28 +518,22 @@ class Rfm69Gateway : public Component {
       this->mark_failed();
       return;
     }
-    if (this->is_rfm69hw_) {
-      this->radio_.setHighPower(true);
-    }
-    // initialize() can pass on a disconnected MISO: a floating line capacitively echoes the
-    // byte just clocked out on MOSI, so its 0xAA/0x55 sync-value readbacks "succeed" without
-    // the radio taking part. REG_VERSION is a constant the chip alone can produce, so check it
-    // before believing the radio is there.
-    const uint8_t version = this->radio_.readReg(REG_VERSION);
-    if (!is_sx1231_version(version)) {
+    if (started == RadioStart::NOT_ANSWERING) {
       ESP_LOGE(TAG,
                "RFM69 reported ready but REG_VERSION=0x%02X (expected 0x23/0x24) -- the radio is "
                "not really answering. Check the MISO connection first.",
-               version);
+               this->radio_.readReg(REG_VERSION));
       this->mark_failed();
       return;
     }
 
-    this->radio_.encrypt(this->encryption_key_.c_str());
-
     // Start the liveness window at boot so a node that never transmits still resolves to
     // offline after one timeout, rather than sitting unknown forever.
     this->last_packet_ms_ = millis();
+    this->last_radio_recovery_ms_ = this->last_packet_ms_;
+    if (this->radio_recoveries_sensor_ != nullptr) {
+      this->radio_recoveries_sensor_->publish_state(0);
+    }
     ESP_LOGI(TAG, "RFM69 ready on band %u, listening for creek node packets", this->frequency_);
     this->set_ota_status_(OtaState::IDLE, 0, "");
   }
@@ -508,6 +585,14 @@ class Rfm69Gateway : public Component {
     }
     if (millis() - this->last_packet_ms_ > this->node_timeout_ms_) {
       this->publish_node_status_(false);
+    }
+    // Never during an OTA: the fetch is followed by an armed window and a transfer that both
+    // need the radio exactly as it is, and the node is silent for the whole transfer anyway.
+    // last_packet_ms_ is left alone, so the node stays offline until a packet really arrives.
+    if (this->radio_recovery_timeout_ms_ > 0 && !this->ota_fetching_ && !this->ota_armed_ &&
+        !this->ota_active_ && millis() - this->last_packet_ms_ > this->radio_recovery_timeout_ms_ &&
+        millis() - this->last_radio_recovery_ms_ > this->radio_recovery_timeout_ms_) {
+      this->recover_radio_();
     }
     if (this->ota_armed_ && (int32_t)(millis() - this->ota_deadline_ms_) > 0) {
       this->ota_armed_ = false;
@@ -1300,6 +1385,10 @@ class Rfm69Gateway : public Component {
   int16_t rssi_last_packet_{0};
   uint32_t node_timeout_ms_{300000};
   uint32_t last_packet_ms_{0};
+  uint32_t radio_recovery_timeout_ms_{600000};
+  uint32_t last_radio_recovery_ms_{0};
+  uint32_t radio_recoveries_{0};
+  sensor::Sensor *radio_recoveries_sensor_{nullptr};
   bool node_online_{false};
   bool node_status_known_{false};
   SemaphoreHandle_t radio_mutex_{nullptr};
