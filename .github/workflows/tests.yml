@@ -141,8 +141,8 @@ jobs:
           python-version: "3.12"
 
       - name: Install ESPHome
-        # Pinned to the version the gateways are built with locally and in the Device Builder.
-        run: pip install esphome==2026.7.3
+        # Pinned to the version the Device Builder on Home Assistant runs; bump it when that updates.
+        run: pip install esphome==2026.12.2
 
       - name: Compile v1 and v2
         run: |
