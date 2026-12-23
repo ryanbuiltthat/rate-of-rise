@@ -33,7 +33,6 @@
 // using that identifier. SHIFTCHANNEL is deliberately left defined -- it is asserted against
 // OTA_SHIFT_HZ below.
 #undef LED
-#include <RFM69registers.h>  // REG_VERSION, for the init-failure probe below
 #include <SPI.h>
 #include <WiFiClientSecure.h>
 #include <freertos/FreeRTOS.h>
@@ -44,6 +43,17 @@ namespace esphome {
 namespace rfm69_gateway {
 
 static const char *const TAG = "rfm69_gateway";
+
+// The few SX1231 registers and flag bits read below. Do not include <RFM69registers.h> for them:
+// it #defines about 80 bare REG_* names, and esphome.h pulls this header in ahead of other
+// components' headers. ESPHome 2026.12's max170xx.h declares its own REG_VERSION, which the
+// macro turned into a syntax error that broke the v2 build.
+static constexpr uint8_t SX1231_REG_OPMODE = 0x01;
+static constexpr uint8_t SX1231_REG_VERSION = 0x10;
+static constexpr uint8_t SX1231_REG_IRQFLAGS1 = 0x27;
+static constexpr uint8_t SX1231_REG_IRQFLAGS2 = 0x28;
+static constexpr uint8_t SX1231_IRQFLAGS1_MODEREADY = 0x80;
+static constexpr uint8_t SX1231_IRQFLAGS2_PAYLOADREADY = 0x04;
 
 // RegVersion is a constant only the chip can produce: 0x24 is the SX1231H on most RFM69HCW
 // modules, 0x23 the plain SX1231 that some batches carry (seen on the v2 bench radio). A
@@ -271,7 +281,7 @@ class Rfm69Gateway : public Component {
           if (c == a || c == b) continue;
           const int d = 6 - a - b - c;
           const uint8_t v =
-              this->bitbang_read_reg_on_(pins[a], pins[b], pins[c], pins[d], REG_VERSION);
+              this->bitbang_read_reg_on_(pins[a], pins[b], pins[c], pins[d], SX1231_REG_VERSION);
           if (!is_sx1231_version(v)) continue;
           found = true;
           ESP_LOGE(TAG,
@@ -357,9 +367,9 @@ class Rfm69Gateway : public Component {
 
     // 4. The same register the hardware bus just failed to read, read again without the SPI
     //    peripheral. Twice, so a one-off glitch does not get mistaken for an answer.
-    const uint8_t bb_version = this->bitbang_read_reg_(REG_VERSION);
-    const uint8_t bb_version2 = this->bitbang_read_reg_(REG_VERSION);
-    const uint8_t bb_opmode = this->bitbang_read_reg_(REG_OPMODE);
+    const uint8_t bb_version = this->bitbang_read_reg_(SX1231_REG_VERSION);
+    const uint8_t bb_version2 = this->bitbang_read_reg_(SX1231_REG_VERSION);
+    const uint8_t bb_opmode = this->bitbang_read_reg_(SX1231_REG_OPMODE);
     ESP_LOGE(TAG, "  probe: bit-banged REG_VERSION=0x%02X/0x%02X OPMODE=0x%02X", bb_version,
              bb_version2, bb_opmode);
     if (is_sx1231_version(bb_version)) {
@@ -407,7 +417,7 @@ class Rfm69Gateway : public Component {
     // byte just clocked out on MOSI, so its 0xAA/0x55 sync-value readbacks "succeed" without
     // the radio taking part. REG_VERSION is a constant the chip alone can produce, so check it
     // before believing the radio is there.
-    if (!is_sx1231_version(this->radio_.readReg(REG_VERSION))) {
+    if (!is_sx1231_version(this->radio_.readReg(SX1231_REG_VERSION))) {
       return RadioStart::NOT_ANSWERING;
     }
     this->radio_.encrypt(this->encryption_key_.c_str());
@@ -436,15 +446,15 @@ class Rfm69Gateway : public Component {
     }
     // What the radio looked like when it went deaf, for the next time someone reads the log.
     // PAYLOADREADY set with DIO0 high is the stuck-interrupt case described above.
-    const uint8_t opmode = this->radio_.readReg(REG_OPMODE);
-    const uint8_t irqflags1 = this->radio_.readReg(REG_IRQFLAGS1);
-    const uint8_t irqflags2 = this->radio_.readReg(REG_IRQFLAGS2);
+    const uint8_t opmode = this->radio_.readReg(SX1231_REG_OPMODE);
+    const uint8_t irqflags1 = this->radio_.readReg(SX1231_REG_IRQFLAGS1);
+    const uint8_t irqflags2 = this->radio_.readReg(SX1231_REG_IRQFLAGS2);
     const int dio0 = digitalRead(this->irq_pin_);
     ESP_LOGW(TAG,
              "No packet for %us -- resetting the radio. OPMODE=0x%02X IRQFLAGS1=0x%02X "
              "IRQFLAGS2=0x%02X (PAYLOADREADY=%s) DIO0=%d",
              (unsigned) ((now - this->last_packet_ms_) / 1000), opmode, irqflags1, irqflags2,
-             (irqflags2 & RF_IRQFLAGS2_PAYLOADREADY) ? "set" : "clear", dio0);
+             (irqflags2 & SX1231_IRQFLAGS2_PAYLOADREADY) ? "set" : "clear", dio0);
     // initialize() attaches the interrupt again; detach first so the re-attach starts clean.
     detachInterrupt(digitalPinToInterrupt(this->irq_pin_));
     const RadioStart started = this->start_radio_();
@@ -502,14 +512,14 @@ class Rfm69Gateway : public Component {
       //   REG_VERSION 0x23/0x24 -> SPI is fine. If OPMODE reads 0x00 (sleep) and MODEREADY
       //                            stays clear, the radio's oscillator never started and it
       //                            is stuck in sleep -- a dead module, not a config problem.
-      const uint8_t version = this->radio_.readReg(REG_VERSION);
-      const uint8_t opmode = this->radio_.readReg(REG_OPMODE);
-      const uint8_t irqflags1 = this->radio_.readReg(REG_IRQFLAGS1);
+      const uint8_t version = this->radio_.readReg(SX1231_REG_VERSION);
+      const uint8_t opmode = this->radio_.readReg(SX1231_REG_OPMODE);
+      const uint8_t irqflags1 = this->radio_.readReg(SX1231_REG_IRQFLAGS1);
       ESP_LOGE(TAG,
                "RFM69 init failed: REG_VERSION=0x%02X (expected 0x23/0x24) OPMODE=0x%02X "
                "IRQFLAGS1=0x%02X (MODEREADY=%s)",
                version, opmode, irqflags1,
-               (irqflags1 & RF_IRQFLAGS1_MODEREADY) ? "set" : "clear");
+               (irqflags1 & SX1231_IRQFLAGS1_MODEREADY) ? "set" : "clear");
       ESP_LOGE(TAG, "  pins cs=%u sck=%u miso=%u mosi=%u irq=%u reset=%d", this->cs_pin_,
                this->sck_pin_, this->miso_pin_, this->mosi_pin_, this->irq_pin_,
                this->reset_pin_);
@@ -522,7 +532,7 @@ class Rfm69Gateway : public Component {
       ESP_LOGE(TAG,
                "RFM69 reported ready but REG_VERSION=0x%02X (expected 0x23/0x24) -- the radio is "
                "not really answering. Check the MISO connection first.",
-               this->radio_.readReg(REG_VERSION));
+               this->radio_.readReg(SX1231_REG_VERSION));
       this->mark_failed();
       return;
     }
