@@ -74,43 +74,182 @@ def is_validated(metrics: dict | None) -> bool:
     return (metrics.get("hit_rate") or 0.0) > 0.0
 
 
-# "Ready to promote" bars. Deliberately low: an ML probability can only *add* tiers
-# (tiers.compute_tier takes the max over every rule, and stage/rate/rain/NWS rules run
-# regardless), so a weak promoted model costs false alarms, not missed floods — and the
-# only way it gets better is to run on more storms. Raise these once the record is long
-# enough that most retrains clear them easily.
+# "Ready to promote" bars. Raised in 0.28.8 from the starting values of 0.24.1 (AUC 0.60,
+# hit rate 20 %, false alarms 80 %), which were set low on purpose until the record held
+# real storms. It now holds four that passed 2 ft, and on 2026-12-26 a candidate read
+# "ready" on "caught 49 %, 4 % false alarms", two row counts that say little about whether
+# it warns ahead of a rise. So the bars are higher, and two of them are counted by rise
+# (train._rise_metrics) rather than by 5-minute row.
+#
+# An ML probability can still only *add* tiers (tiers.compute_tier takes the max over every
+# rule, and stage/rate/rain/NWS rules run regardless), so a weak promoted model costs false
+# alarms, not missed floods. Promotion stays a button press whatever this says.
 READY_MIN_TEST_POSITIVES = 3   # below this a hit rate is one or two coin flips
-READY_MIN_ROC_AUC = 0.60       # ranks rises above calm rows better than chance
-READY_MIN_HIT_RATE = 0.20      # catches at least 1 in 5 held-out positives
-READY_MAX_FALSE_ALARM_RATE = 0.80  # at least 1 in 5 of its alarms were real
+READY_MIN_ROC_AUC = 0.80       # ranks rises above calm rows well, not just better than chance
+READY_MIN_HIT_RATE = 0.35      # flags at least a third of the held-out positive rows
+READY_MAX_FALSE_ALARM_RATE = 0.30  # at least 7 in 10 of its flagged rows were real
+READY_MIN_TEST_RISES = 2       # one storm in the test window is an anecdote
+READY_MIN_RISES_WARNED = 0.5   # flagged at least half the rises before the creek got there
+# Not a bar, a caution: every model so far has put 88-89 % of its split gain on the 6 h rain
+# forecast, and on 2026-12-14 one forecast update took the active model from 100 % to 0 in
+# five minutes with the creek still rising. Blocking on it would block every candidate.
+CAUTION_TOP_INPUT_SHARE = 0.75
+
+# Plain names for the inputs a model most often leans on, for the dashboard.
+_INPUT_NAMES = {
+    "qpf_6h_in": "the 6-hour rain forecast",
+    "qpf_24h_in": "the 24-hour rain forecast",
+    "rain_1h_in": "rain in the last hour",
+    "rain_3h_in": "rain in the last 3 hours",
+    "rain_6h_in": "rain in the last 6 hours",
+    "rain_24h_in": "rain in the last 24 hours",
+    "upstream_rain_24h_in": "upstream rain in the last 24 hours",
+    "api_index_in": "how wet the ground already is",
+    "stage_ft": "the creek's current height",
+    "stage_change_1h_in": "how much the creek rose in the last hour",
+    "stage_above_6h_low_in": "how far the creek is above its 6-hour low",
+    "rate_of_rise_in_min": "how fast the creek is rising",
+    "radar_cells_tracked": "storm cells on radar",
+}
 
 
-def promotion_readiness(metrics: dict | None) -> tuple[bool, str]:
-    """(ready, reason) for a candidate's metrics against the READY_* bars above."""
+def _top_input(m: dict) -> tuple[str | None, float | None]:
+    """(name, share 0-1) of the input the model leans on most. Candidates trained before
+    0.28.8 carry only the "name 88%" strings, so those are parsed."""
+    if m.get("top_input") and m.get("top_input_share") is not None:
+        return str(m["top_input"]), float(m["top_input_share"])
+    top = m.get("top_inputs") or []
+    try:
+        name, pct = str(top[0]).rsplit(" ", 1)
+        return name, float(pct.rstrip("%")) / 100.0
+    except (IndexError, ValueError):
+        return None, None
+
+
+def _duration(minutes: float) -> str:
+    minutes = int(round(minutes))
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"{rest} min"
+    return f"{hours} h {rest:02d} min" if rest else f"{hours} h"
+
+
+def readiness_checks(metrics: dict | None) -> list[dict]:
+    """Every check a candidate is put through, in the order the dashboard shows them.
+
+    Each is {"ok": True | False | None, "reason": str, "plain": str}: `ok` None is a caution
+    that does not hold the candidate back, `reason` is the short technical form (what
+    `promotion_readiness` returns and the phone push carries) and `plain` says the same
+    thing for someone who has never heard of a held-out split.
+    """
     m = metrics or {}
     if m.get(VALIDATION_METRIC) is None:
-        return False, f"not scored: {m.get('note') or 'no held-out metrics'}"
+        note = m.get("note") or "no held-out metrics"
+        return [{"ok": False, "reason": f"not scored: {note}",
+                 "plain": ("It could not be tested. The newest part of the record, which is "
+                           "kept back to test on, had no creek rise in it to test against "
+                           "(or only rises). The next storm fixes that.")}]
+    checks = []
+
+    def add(ok, reason, plain):
+        checks.append({"ok": ok, "reason": reason, "plain": plain})
+
     positives = int(m.get("test_positives") or 0)
     auc = float(m[VALIDATION_METRIC])
     hit = float(m.get("hit_rate") or 0.0)
     fa = m.get("false_alarm_rate")
-    if positives < READY_MIN_TEST_POSITIVES:
-        return False, (f"only {positives} held-out positive(s); "
-                       f"need {READY_MIN_TEST_POSITIVES}")
-    if auc < READY_MIN_ROC_AUC:
-        return False, f"AUC {auc:.2f} < {READY_MIN_ROC_AUC:.2f}"
-    if hit < READY_MIN_HIT_RATE:
-        return False, (f"caught {hit:.0%} of {positives} held-out positives; "
-                       f"need {READY_MIN_HIT_RATE:.0%}")
-    if fa is None or float(fa) > READY_MAX_FALSE_ALARM_RATE:
-        shown = "undefined" if fa is None else f"{float(fa):.0%}"
-        return False, f"false-alarm rate {shown} > {READY_MAX_FALSE_ALARM_RATE:.0%}"
-    summary = (f"caught {hit:.0%} of {positives} held-out positives, "
-               f"{float(fa):.0%} false alarms, AUC {auc:.2f}")
-    worse = _worse_than_active(m)
-    if worse:
-        return False, f"{summary}; {worse}"
-    return True, summary
+    rises = m.get("rises")
+
+    add(positives >= READY_MIN_TEST_POSITIVES,
+        f"only {positives} held-out positive(s); need {READY_MIN_TEST_POSITIVES}",
+        f"Enough to test on: {positives} five-minute readings taken in the 3 hours before "
+        f"the creek reached Warning level (at least {READY_MIN_TEST_POSITIVES} needed).")
+    if rises is not None:
+        rises, warned = int(rises), int(m.get("rises_warned") or 0)
+        add(rises >= READY_MIN_TEST_RISES,
+            f"only {rises} rise(s) in the held-out window; need {READY_MIN_TEST_RISES}",
+            f"Tested on {rises} real rise{'s' if rises != 1 else ''} it had never seen "
+            f"(at least {READY_MIN_TEST_RISES} needed).")
+        if rises:
+            lead = m.get("rise_lead_minutes")
+            how_early = f", typically {_duration(lead)} ahead" if lead is not None else ""
+            add(warned >= READY_MIN_RISES_WARNED * rises,
+                f"warned ahead of {warned} of {rises} rises; "
+                f"need {READY_MIN_RISES_WARNED:.0%}",
+                f"It spoke up before the creek reached Warning level on {warned} of those "
+                f"{rises} rises{how_early} (at least half needed).")
+    add(hit >= READY_MIN_HIT_RATE,
+        f"caught {hit:.0%} of {positives} held-out positives; need {READY_MIN_HIT_RATE:.0%}",
+        f"While a rise was on its way, it was saying so {hit:.0%} of the time "
+        f"(at least {READY_MIN_HIT_RATE:.0%} needed).")
+    if fa is None:
+        add(False, f"false-alarm rate undefined > {READY_MAX_FALSE_ALARM_RATE:.0%}",
+            "It never raised the alarm at all during the test, so there is nothing to "
+            "judge its alarms by.")
+    else:
+        fa = float(fa)
+        stray = m.get("false_alarms")
+        stray_txt = ("" if stray is None else
+                     f" {int(stray)} separate alarm{'s' if int(stray) != 1 else ''} came "
+                     f"with no rise near {'them' if int(stray) != 1 else 'it'}.")
+        add(fa <= READY_MAX_FALSE_ALARM_RATE,
+            f"false-alarm rate {fa:.0%} > {READY_MAX_FALSE_ALARM_RATE:.0%}",
+            f"When it raised the alarm it was right {1 - fa:.0%} of the time "
+            f"(at least {1 - READY_MAX_FALSE_ALARM_RATE:.0%} needed).{stray_txt}")
+    add(auc >= READY_MIN_ROC_AUC,
+        f"AUC {auc:.2f} < {READY_MIN_ROC_AUC:.2f}",
+        f"It tells risky moments from calm ones: {auc:.2f} on a scale where 0.50 is a coin "
+        f"flip and 1.00 is perfect (at least {READY_MIN_ROC_AUC:.2f} needed).")
+
+    active = m.get("active_same_test")
+    if isinstance(active, dict):
+        worse = _worse_than_active(m)
+        if "rises_warned" in active and rises:
+            theirs = (f"The model in use now warned ahead of {int(active['rises_warned'])} "
+                      f"of the same {rises} rises.")
+        else:
+            theirs = (f"The model in use now caught {float(active.get('hit_rate') or 0):.0%} "
+                      f"on the same readings.")
+        add(not worse, worse or "not worse than active",
+            ("It does worse than the model in use now on the same storms: it catches less "
+             "and false-alarms more. " if worse else
+             "It is not behind the model in use now on the same storms. ") + theirs)
+
+    name, share = _top_input(m)
+    if name and share is not None and share >= CAUTION_TOP_INPUT_SHARE:
+        add(None, f"leans {share:.0%} on {name}",
+            f"Caution, not a fail: {share:.0%} of its decisions hang on one thing, "
+            f"{_INPUT_NAMES.get(name, name)}. If that one reading is wrong or changes "
+            f"suddenly, the model swings with it.")
+    return checks
+
+
+def promotion_readiness(metrics: dict | None) -> tuple[bool, str]:
+    """(ready, reason) for a candidate's metrics against the READY_* bars above: the first
+    check that failed, or a one-line summary when none did."""
+    m = metrics or {}
+    checks = readiness_checks(m)
+    failed = [c for c in checks if c["ok"] is False]
+    if m.get(VALIDATION_METRIC) is None:
+        return False, failed[0]["reason"]
+    positives = int(m.get("test_positives") or 0)
+    summary = (f"caught {float(m.get('hit_rate') or 0.0):.0%} of {positives} held-out "
+               f"positives, {float(m.get('false_alarm_rate') or 0.0):.0%} false alarms, "
+               f"AUC {float(m[VALIDATION_METRIC]):.2f}")
+    if m.get("rises") is not None:
+        summary = (f"warned ahead of {int(m.get('rises_warned') or 0)} of "
+                   f"{int(m['rises'])} rises, {summary}")
+    if not failed:
+        return True, summary
+    reason = failed[0]["reason"]
+    # Being behind the active model is read against the candidate's own numbers.
+    return False, f"{summary}; {reason}" if reason.startswith("worse than active") else reason
+
+
+def plain_checks(metrics: dict | None) -> list[str]:
+    """`readiness_checks` as ready-to-show lines for the dashboard."""
+    mark = {True: "✅", False: "❌", None: "⚠️"}
+    return [f"{mark[c['ok']]} {c['plain']}" for c in readiness_checks(metrics)]
 
 
 def _worse_than_active(m: dict) -> str | None:
@@ -222,6 +361,8 @@ class ModelRegistry:
             "active_validated": not self.warning(),
             "candidate_ready": ready,
             "candidate_ready_reason": ready_reason,
+            # The same verdict check by check, in plain words, for the Model review card.
+            "candidate_checks": plain_checks(candidate.get("metrics")) if candidate else [],
         }
 
     # --- writes ----------------------------------------------------------

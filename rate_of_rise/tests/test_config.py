@@ -140,6 +140,23 @@ def test_backfill_options_are_read_and_trimmed():
     assert cfg.backfill_shadow_map == ""
 
 
+def test_every_option_has_a_label_and_help_text():
+    """The Configuration tab shows `translations/en.yaml`; an option missing from it shows
+    as its raw key (`rate_of_rise_confirm_samples`), which is what every option did until
+    0.28.8."""
+    import yaml
+    root = Path(__file__).resolve().parents[1]
+    schema = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))["schema"]
+    labels = yaml.safe_load(
+        (root / "translations" / "en.yaml").read_text(encoding="utf-8"))["configuration"]
+    assert sorted(labels) == sorted(schema), (
+        f"unlabelled: {sorted(set(schema) - set(labels))}, "
+        f"stale: {sorted(set(labels) - set(schema))}")
+    for key, entry in labels.items():
+        assert entry.get("name") and entry.get("description"), key
+        assert "_" not in entry["name"], f"{key}: the label is still a raw option name"
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

@@ -1,0 +1,206 @@
+# Labels and help text for the add-on's Configuration tab. Without this file Home Assistant
+# shows the raw option names (`rate_of_rise_confirm_samples`). One entry per key in
+# config.yaml's `schema:`; tests/test_config.py fails if one is missing.
+#
+# Written for the person living next to the creek, not for whoever wrote the code: say what
+# the setting changes, when to touch it, and what the safe choice is.
+configuration:
+  log_level:
+    name: Log detail
+    description: >-
+      How much the add-on writes to its Log tab. Leave on "info". Switch to "debug" only
+      while chasing a problem, then switch back.
+  fast_loop_minutes:
+    name: Check the creek every (minutes)
+    description: >-
+      How often the add-on reads every sensor and forecast and works out the alert level.
+      5 is the tested value. Lower reacts a little sooner but calls the weather services
+      more often.
+  nightly_retrain_hour:
+    name: Nightly learning hour
+    description: >-
+      The hour of the night (0-23, local time) when the add-on re-learns from everything
+      recorded so far. 3 means 3 AM. Pick an hour when a storm is least likely to need
+      the computer's attention.
+  mqtt_base_topic:
+    name: MQTT topic (advanced)
+    description: >-
+      Where the add-on publishes inside Home Assistant's message broker. Leave as "creek".
+      Changing it disconnects every sensor on the dashboard.
+  publish_prefix:
+    name: MQTT prefix (advanced)
+    description: Leave as "creek". Kept for older installs; changing it gains nothing.
+  min_events_for_ml:
+    name: Storms needed before the learned model may alert
+    description: >-
+      The add-on starts out with simple fixed rules. A learned model is only allowed to
+      raise alerts once this many storms have been recorded. 10 is a sensible minimum.
+  storm_start_rain_1h_in:
+    name: Rain that starts a storm (inches in 1 hour)
+    description: >-
+      This much rain in an hour, here or upstream, opens a new storm in the storm log.
+      Lower logs light showers as storms; higher misses slow soakers.
+  storm_continue_rain_1h_in:
+    name: Rain that keeps a storm going (inches in 1 hour)
+    description: >-
+      While hourly rain stays above this, the storm is still on. Below it the storm
+      counts as paused and the quiet clock starts.
+  storm_quiet_hours:
+    name: Quiet hours that end a storm
+    description: >-
+      A storm is over once it has been paused this long. Too long joins the afternoon's
+      storm to the morning's; too short splits one storm into two.
+  stage_max_age_minutes:
+    name: Oldest creek reading still trusted (minutes)
+    description: >-
+      A creek-height reading older than this is not used to work out how fast the creek
+      is rising. Only matters if the creek sensor's link status below is left blank.
+  rate_of_rise_max_gap_minutes:
+    name: Longest gap between readings for a rise rate (minutes)
+    description: >-
+      If the creek sensor goes quiet for longer than this, the add-on does not compare
+      the readings on either side of the gap. This stops a radio dropout from looking
+      like a sudden surge and setting off a false Warning.
+  rate_of_rise_confirm_samples:
+    name: Readings needed to confirm a fast rise
+    description: >-
+      After the creek sensor reconnects, a fast rise must show on this many readings in
+      a row before it can raise a Warning by itself. Costs nothing while the radio link
+      is steady.
+  rate_of_rise_window_minutes:
+    name: Measure the rise over (minutes)
+    description: >-
+      How fast the creek is rising is measured across this many minutes, not from one
+      reading to the next. A calm creek flickers by a millimetre or two; over 10 minutes
+      that is noise, over one minute it looked like a Warning.
+  max_stage_rise_in_min:
+    name: Fastest rise the creek can really make (inches per minute)
+    description: >-
+      A jump faster than this is treated as a sensor fault, not a flood, and is kept away
+      from the alarm (a cold sensor once reported 37 inches out of nowhere). If the
+      reading holds for 30 minutes it is believed.
+  ml_drives_alerts:
+    name: Let the learned model raise alerts
+    description: >-
+      Off: the learned model only watches. Its opinion is shown and recorded, but alerts
+      come from the fixed rules. On: the model can also raise a Watch at 20 %, a Warning
+      at 50 % and (with the creek agreeing) an Emergency at 80 %. It can only ever add an
+      alert, never cancel one the rules raised.
+  rise_1h_threshold_in:
+    name: '"Rise in 1 hour" means at least (inches)'
+    description: >-
+      The dashboard's "rise probability, 1 h" is the chance the creek comes up at least
+      this much in the next hour. For information only; it never raises an alert.
+  rise_3h_threshold_in:
+    name: '"Rise in 3 hours" means at least (inches)'
+    description: >-
+      The same for the next three hours. For information only.
+  google_floods_api_key:
+    name: Google Flood Forecasting key (optional)
+    description: >-
+      A Google Cloud API key with Flood Forecasting enabled. Adds Google's flood status
+      for nearby rivers and its flash-flood forecast for this spot. Leave blank to skip.
+  wu_api_key:
+    name: Weather Underground key (optional)
+    description: >-
+      Needed to read the upstream weather stations listed below. Leave blank to skip
+      upstream rain.
+  nwm_reach_id:
+    name: National Water Model reach ID (optional)
+    description: >-
+      The ID of this stretch of creek in NOAA's river forecast. Adds NOAA's predicted
+      flow. Leave blank to skip.
+  upstream_pws_ids:
+    name: Upstream weather stations
+    description: >-
+      Weather Underground station IDs upstream of the house, in the area that drains
+      toward it. Rain there reaches the creek before it reaches you. Three to five is
+      ideal.
+  stage_entity:
+    name: Creek height sensor
+    description: >-
+      The Home Assistant sensor that reports the creek's height above the creekbed, in
+      feet. Everything else depends on this one.
+  creek_node_status_entity:
+    name: Creek sensor link status
+    description: >-
+      The sensor that says whether the creek sensor's radio reports are arriving. Used to
+      tell a real rise from a reading that is merely late.
+  creek_node_packets_entity:
+    name: Creek sensor report counter
+    description: >-
+      Counts every report from the creek sensor. If it stops climbing, the link is down
+      even when the status above still says connected.
+  soil_moisture_entities:
+    name: Soil moisture probes
+    description: >-
+      Order matters: first the probe near the house, then the probe near the creek. While
+      a probe is out of service leave its line blank instead of deleting it, so the other
+      one is not recorded under the wrong spot.
+  ponding_saturation_pct:
+    name: Soil reading that means standing water (%)
+    description: >-
+      A probe at or above this is taken to mean water is ponding in the low ground. Water
+      was standing at 81 %. Lower it if the yard ponds without the dashboard saying so.
+  onsite_rain_rate_entity:
+    name: Rain rate sensor
+    description: Your weather station's current rain rate, in inches per hour.
+  onsite_rain_total_entity:
+    name: Rain total sensor
+    description: >-
+      Your weather station's running rain total. When set, rain totals come from this
+      counter, which is more accurate than adding up the rain rate.
+  onsite_rain_daily_entity:
+    name: Daily rain sensor (not used)
+    description: Not read by anything at present. Safe to leave as it is.
+  usgs_downstream:
+    name: Read nearby USGS river gauges
+    description: >-
+      Free. Shows how the larger rivers nearby are responding. Context only; they are not
+      this creek.
+  snodas_swe:
+    name: Read snowpack
+    description: >-
+      Free. How much water is sitting in the snow on the ground. Rain falling on snow
+      melts it into the same storm, which is a major cause of floods here.
+  nexrad_cells:
+    name: Track storm cells on radar
+    description: >-
+      Free. Watches for strong storm cells heading this way, the earliest warning for
+      storms arriving from the west. Needs the radar site below.
+  nexrad_radar_id:
+    name: Radar site
+    description: The four-letter ID of the weather radar that covers the house.
+  wpc_ero:
+    name: Read the excessive rainfall outlook
+    description: >-
+      Free. The Weather Prediction Center's 1-3 day outlook for rain heavy enough to
+      flood.
+  onsite_temp_entity:
+    name: Outdoor temperature sensor
+    description: Used with the snowpack reading to recognise rain falling on snow.
+  gateway_store_url:
+    name: Gateway address for filling gaps (optional)
+    description: >-
+      The address of the newer gateway (for example http://192.168.30.21), which keeps
+      its own copy of every reading on an SD card. With this set, readings Home Assistant
+      missed during an outage are filled in afterwards. Blank turns this off.
+  gateway_store_token:
+    name: Gateway password
+    description: The token set on the gateway (creek_store_token). Needed for the above.
+  gateway_store_prune_days:
+    name: Days of readings to keep on the gateway's SD card
+    description: >-
+      Only used when you press "Prune Gateway Store". Older readings are deleted from the
+      card, and only ones already copied into Home Assistant. Nothing is deleted
+      automatically.
+  backfill_entity_map:
+    name: Gap-filling sensor map (advanced)
+    description: >-
+      Which Home Assistant sensors receive the filled-in readings, written as JSON. See
+      the Documentation tab before changing it.
+  backfill_shadow_map:
+    name: Gap-filling rehearsal map (advanced)
+    description: >-
+      Same shape as the map above, but these sensors are only logged as "would insert",
+      never written. For a dry run.

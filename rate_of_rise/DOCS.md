@@ -408,10 +408,14 @@ storms accumulate, the threshold estimate is the honest answer and the tier thre
 stay placeholders.
 
 **Candidate ready (0.24.1).** `binary_sensor.rate_of_rise_creek_candidate_ready` turns on
-when a candidate clears low starting bars on its held-out split: at least 3 positives,
-AUC ≥ 0.60, hit rate ≥ 20 %, false-alarm rate ≤ 80 % (`READY_*` in `app/registry.py`).
-Its `candidate_ready_reason` attribute names the bar a candidate missed, or summarizes
-the one that passed. Since 0.28.7 a candidate's metrics also hold the hit and false-alarm
+when a candidate clears every bar on its held-out split (`READY_*` in `app/registry.py`,
+raised in 0.28.8): at least 3 positives, AUC ≥ 0.80, hit rate ≥ 35 %, false-alarm rate
+≤ 30 %, at least 2 Warning-level rises in the window, and at least half of those rises
+flagged before the creek reached Warning (`rises`, `rises_warned`, `rise_lead_minutes`,
+`false_alarms` in the metrics). Its `candidate_ready_reason` attribute names the bar a
+candidate missed, or summarizes the one that passed, and `candidate_checks` lists every
+check in plain words for the Model review card. A candidate that puts 75 % or more of its
+weight on one input carries a caution there but is not held back. Since 0.28.7 a candidate's metrics also hold the hit and false-alarm
 rates at the 20 % Watch cut-off (`watch_*`), the active model scored on the same held-out
 rows (`active_same_test`), and the inputs it leans on most (`top_inputs`). A candidate that
 catches less and false-alarms more than the active model on those rows, at both Watch and
