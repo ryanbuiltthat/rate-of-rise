@@ -175,12 +175,13 @@ caught at least one held-out positive.
   present means a split could score it; a bare `note` about a single-class split means
   nothing could.
 - **Candidate ready to promote** (0.24.1) does that check for you. It turns on when a
-  retrain's candidate clears deliberately low starting bars on its held-out split: at
-  least 3 positives, AUC ≥ 0.60, hit rate ≥ 20 %, false-alarm rate ≤ 80 %
-  (`READY_*` in `app/registry.py`). The Model review card says which bar a candidate
-  missed, and `creek_warning.yaml` pushes to the phones once per ready candidate. The bars
-  are low on purpose: a model's probability can only *add* tiers, since stage, rate, rain
-  and NWS rules run regardless, so a weak model costs false alarms, not missed floods.
+  retrain's candidate clears every bar on its held-out split (raised in 0.28.8): at
+  least 3 positives, AUC ≥ 0.80, hit rate ≥ 35 %, false-alarm rate ≤ 30 %, at least 2
+  rises in the window and half of them warned ahead of (`READY_*` in `app/registry.py`).
+  The Model review card lists every check in plain words, and `creek_warning.yaml` pushes
+  to the phones once per ready candidate. A model's probability can only *add* tiers,
+  since stage, rate, rain and NWS rules run regardless, so a weak model costs false
+  alarms, not missed floods.
   Ready still waits on you to press **Promote**, and it drives alerts only with
   `ml_drives_alerts` on.
 

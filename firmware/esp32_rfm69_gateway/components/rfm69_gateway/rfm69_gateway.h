@@ -461,13 +461,18 @@ class Rfm69Gateway : public Component {
     xSemaphoreGive(this->radio_mutex_);
 
     this->radio_recoveries_++;
+    this->recovered_since_packet_ = true;
     if (this->radio_recoveries_sensor_ != nullptr) {
       this->radio_recoveries_sensor_->publish_state(this->radio_recoveries_);
     }
     if (started == RadioStart::OK) {
+      this->status_clear_warning();
       ESP_LOGW(TAG, "Radio reset and listening again (recovery %u since boot)",
                (unsigned) this->radio_recoveries_);
     } else {
+      // Shows on the device page until a later reset works. The component is never marked
+      // failed here: that would stop loop(), and with it every retry.
+      this->status_set_warning();
       ESP_LOGE(TAG, "Radio did not come back after reset (%s); trying again in %us",
                started == RadioStart::INIT_FAILED ? "initialize() failed" : "REG_VERSION wrong",
                (unsigned) (this->radio_recovery_timeout_ms_ / 1000));
@@ -766,6 +771,15 @@ class Rfm69Gateway : public Component {
     ESP_LOGD(TAG, "RX [%u] RSSI=%d : %s", sender_id, rssi, payload);
 
     this->last_packet_ms_ = millis();
+    if (this->recovered_since_packet_) {
+      // The first packet since a radio reset. One that arrives within a report or two of the
+      // reset says the gateway was the deaf one; one that arrives hours later says the node
+      // was down and the resets in between changed nothing.
+      ESP_LOGW(TAG, "Node heard again %us after radio recovery %u",
+               (unsigned) ((this->last_packet_ms_ - this->last_radio_recovery_ms_) / 1000),
+               (unsigned) this->radio_recoveries_);
+      this->recovered_since_packet_ = false;
+    }
     this->publish_node_status_(true);
     if (this->rssi_sensor_ != nullptr) {
       this->rssi_sensor_->publish_state(rssi);
@@ -1398,6 +1412,8 @@ class Rfm69Gateway : public Component {
   uint32_t radio_recovery_timeout_ms_{600000};
   uint32_t last_radio_recovery_ms_{0};
   uint32_t radio_recoveries_{0};
+  // True from a radio reset until the next packet, so that packet can log how long it took.
+  bool recovered_since_packet_{false};
   sensor::Sensor *radio_recoveries_sensor_{nullptr};
   bool node_online_{false};
   bool node_status_known_{false};
