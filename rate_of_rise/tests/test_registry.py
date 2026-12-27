@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.registry import (  # noqa: E402
     READY_MAX_FALSE_ALARM_RATE, READY_MIN_HIT_RATE, READY_MIN_ROC_AUC,
-    READY_MIN_TEST_POSITIVES, THRESHOLD_LABEL, ModelRegistry, RegistryError,
-    promotion_readiness)
+    READY_MIN_TEST_POSITIVES, READY_MIN_TEST_RISES, THRESHOLD_LABEL, ModelRegistry,
+    RegistryError, plain_checks, promotion_readiness, readiness_checks)
 
 # Stands in for a candidate a held-out split could actually score — and that caught some
 # of it — so the pointer tests below promote without tripping the unvalidated warning.
@@ -199,7 +199,7 @@ def test_candidate_version_is_readable():
 
 
 # Clears every READY_* bar with a little room, so each test below breaks exactly one.
-READY = {"roc_auc": 0.7, "hit_rate": 0.4, "false_alarm_rate": 0.6, "test_positives": 10}
+READY = {"roc_auc": 0.85, "hit_rate": 0.4, "false_alarm_rate": 0.2, "test_positives": 10}
 
 
 def test_no_candidate_is_not_ready():
@@ -254,7 +254,9 @@ def test_the_2026_09_24_zero_hit_model_is_not_ready():
 
 
 # gbm-20261220T080130Z and the active gbm-20261219T080408Z on the same held-out rows.
-BEHIND_ACTIVE = dict(READY, hit_rate=0.295, false_alarm_rate=0.271,
+# (The candidate's hit rate is nudged over the 0.28.8 bar so this still tests the
+# comparison and not the bar.)
+BEHIND_ACTIVE = dict(READY, hit_rate=0.36, false_alarm_rate=0.271,
                      watch_hit_rate=0.4, watch_false_alarm_rate=0.35,
                      active_same_test={"version": "gbm-20261219T080408Z",
                                        "hit_rate": 0.553, "false_alarm_rate": 0.097,
@@ -282,6 +284,73 @@ def test_metrics_without_a_comparison_are_judged_as_before():
     assert promotion_readiness(READY)[0]
     missing_watch = dict(BEHIND_ACTIVE, watch_hit_rate=None)
     assert promotion_readiness(missing_watch)[0]
+
+
+# gbm-20261226T080431Z as the live registry held it (trained by 0.28.7, so no rise counts),
+# the candidate that read "ready" on two row counts and prompted the 0.28.8 bars.
+FIELD_20261226 = {
+    "test_rows": 5789, "test_positives": 749, "hit_rate": 0.489, "false_alarm_rate": 0.037,
+    "roc_auc": 0.906, "watch_hit_rate": 0.57, "watch_false_alarm_rate": 0.127,
+    "top_inputs": ["qpf_6h_in 88%", "upstream_rain_24h_in 4%"],
+    "active_same_test": {"version": "gbm-20261219T080408Z", "hit_rate": 0.363,
+                         "false_alarm_rate": 0.049, "watch_hit_rate": 0.497,
+                         "watch_false_alarm_rate": 0.114, "roc_auc": 0.922}}
+# The same candidate scored rise by rise on the same held-out window.
+BY_RISE = dict(FIELD_20261226, rises=7, rises_warned=5, rise_lead_minutes=149.0,
+               false_alarms=1, top_input="qpf_6h_in", top_input_share=0.88)
+
+
+def test_the_starting_bars_no_longer_pass():
+    """What cleared 0.24.1's bars with room to spare (AUC 0.7, 40 % caught, 60 % false
+    alarms) is not ready now."""
+    ready, reason = promotion_readiness(
+        {"roc_auc": 0.7, "hit_rate": 0.4, "false_alarm_rate": 0.6, "test_positives": 10})
+    assert not ready
+    assert "false-alarm" in reason, reason
+
+
+def test_rises_are_counted_when_the_metrics_carry_them():
+    ready, reason = promotion_readiness(BY_RISE)
+    assert ready, reason
+    assert "warned ahead of 5 of 7 rises" in reason, reason
+    # Under half the rises warned ahead of: not ready, whatever the row counts say.
+    ready, reason = promotion_readiness(dict(BY_RISE, rises_warned=3))
+    assert not ready
+    assert "warned ahead of 3 of 7" in reason, reason
+    # One storm in the test window is not enough to judge on.
+    ready, reason = promotion_readiness(
+        dict(BY_RISE, rises=READY_MIN_TEST_RISES - 1, rises_warned=1))
+    assert not ready
+    assert "rise(s) in the held-out window" in reason, reason
+
+
+def test_leaning_on_one_input_is_a_caution_not_a_bar():
+    assert promotion_readiness(BY_RISE)[0]
+    cautions = [c for c in readiness_checks(BY_RISE) if c["ok"] is None]
+    assert len(cautions) == 1 and "88%" in cautions[0]["plain"], cautions
+    assert "the 6-hour rain forecast" in cautions[0]["plain"]
+    # Parsed from the "name 88%" strings on a candidate trained before 0.28.8.
+    legacy = [c for c in readiness_checks(FIELD_20261226) if c["ok"] is None]
+    assert len(legacy) == 1 and "88%" in legacy[0]["plain"], legacy
+    spread = dict(BY_RISE, top_input_share=0.4)
+    assert not [c for c in readiness_checks(spread) if c["ok"] is None]
+
+
+def test_every_check_has_a_plain_line_and_the_snapshot_carries_them():
+    lines = plain_checks(BY_RISE)
+    assert all(line[0] in "✅❌⚠" for line in lines), lines
+    assert any("5 of those 7 rises, typically 2 h 29 min ahead" in line for line in lines), lines
+    assert any("right 96% of the time" in line and "1 separate alarm" in line
+               for line in lines), lines
+    for jargon in ("AUC", "held-out", "hit rate", "positives"):
+        assert not any(jargon in line for line in lines), (jargon, lines)
+    unscored = plain_checks({"test_rows": 469, "test_positives": 0,
+                             "note": "test split is single-class"})
+    assert len(unscored) == 1 and unscored[0].startswith("❌"), unscored
+    reg, _ = fresh_registry()
+    assert reg.snapshot()["candidate_checks"] == []
+    reg.set_candidate("gbm-by-rise", BY_RISE)
+    assert reg.snapshot()["candidate_checks"] == lines
 
 
 def test_promoting_clears_readiness():

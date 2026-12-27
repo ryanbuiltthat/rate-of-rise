@@ -71,6 +71,13 @@ views:
           {% set why = state_attr('sensor.rate_of_rise_creek_alert_tier', 'why') %}
           {% if tier not in ['0', 'unknown', 'unavailable'] and why %}**Why:** {{ why }}{% endif %}
 
+          {% set depth = states('sensor.creek_gateway_creek_depth') | float(-1) %}
+          {% if depth >= 0 %}Creek is **{{ depth | round(0) | int }} in** deep —
+          **{{ (44.25 - depth) | round(0) | int }} in below the top of the bank**.{% endif %}
+          {% if is_state('binary_sensor.creek_house_water', 'on') %}
+
+          🚨 **Water detected at the house flood sensor.**{% endif %}
+
           _Placeholder thresholds — not yet field-calibrated (open questions #5/#7)._
 
       - type: gauge
@@ -91,10 +98,40 @@ views:
           - entity: sensor.creek_gateway_creek_depth
             name: Depth
 
+      # The one sensor that reports the thing everything else predicts: water on the floor
+      # at the house (Shelly Flood, ha-packages/creek_house_water.yaml). "Sensor problem" on
+      # means a dry reading cannot be trusted (flat battery, unplugged probe, no check-in).
+      - type: entities
+        title: Water at the house
+        show_header_toggle: false
+        entities:
+          - entity: binary_sensor.creek_house_water
+            name: Flood sensor
+            secondary_info: last-changed
+          - entity: binary_sensor.creek_house_water_sensor_problem
+            name: Sensor problem
+          - type: attribute
+            entity: binary_sensor.creek_house_water_sensor_problem
+            attribute: reason
+            name: ↳ why
+
       - type: entities
         title: Now
         show_header_toggle: false
         entities:
+          - entity: sensor.rate_of_rise_creek_rate_of_rise
+            name: Rate of rise
+          - entity: sensor.rate_of_rise_creek_stage_change_1h
+            name: Change in the last hour
+          - entity: sensor.rate_of_rise_creek_stage_above_6h_low
+            name: Above its 6-hour low
+          # The chance the creek comes up by the amount set in the add-on options (0.5 in /
+          # 1 in by default) in the next 1 h / 3 h. Informational — not a tier.
+          - entity: sensor.rate_of_rise_creek_rise_probability_1h
+            name: Chance of a rise (next hour)
+          - entity: sensor.rate_of_rise_creek_rise_probability_3h
+            name: Chance of a rise (next 3 h)
+          - type: divider
           # Next 3 h, from every rise on record (crest.py). Informational — not a tier.
           # Near the bank it is extrapolating: see the sensor's beyond_training attribute.
           - entity: sensor.rate_of_rise_creek_predicted_crest
@@ -116,6 +153,8 @@ views:
         entities:
           - entity: sensor.rate_of_rise_creek_rain_1h
             name: Rain (1 h)
+          - entity: sensor.rate_of_rise_creek_rain_3h
+            name: Rain (3 h)
           - entity: sensor.rate_of_rise_creek_rain_6h
             name: Rain (6 h)
           - entity: sensor.rate_of_rise_creek_rain_24h
@@ -225,6 +264,8 @@ views:
             name: Upstream rain (6 h)
           - entity: sensor.rate_of_rise_creek_upstream_rain_24h
             name: Upstream rain (24 h)
+          - entity: sensor.rate_of_rise_creek_upstream_rain_72h
+            name: Upstream rain (72 h)
           - entity: sensor.rate_of_rise_creek_upstream_precip_today
             name: Upstream rain (today)
           - type: divider
@@ -244,11 +285,15 @@ views:
             name: regional @ the nearby city (the adjacent creek)
           - entity: sensor.rate_of_rise_creek_usgs_adjacent_rise_3h
             name: ↳ rise (3 h)
+          - entity: sensor.rate_of_rise_creek_usgs_adjacent_flow
+            name: ↳ flow
           - type: divider
           - entity: sensor.rate_of_rise_creek_usgs_downstream_gage_height
             name: regional Creek
           - entity: sensor.rate_of_rise_creek_usgs_downstream_rise_3h
             name: ↳ rise (3 h)
+          - entity: sensor.rate_of_rise_creek_usgs_downstream_flow
+            name: ↳ flow
 
       - type: history-graph
         title: Upstream rain vs downstream response (24 h)
@@ -292,6 +337,11 @@ views:
             name: ↳ pause remaining
           - entity: input_number.creek_last_notified_tier
             name: Last tier announced
+          # Dry runs: each sends the real alarm payload to the phones with a TEST title.
+          - entity: script.creek_alert_test
+            name: Test the creek alarm
+          - entity: script.creek_house_water_test
+            name: Test the house-water alarm
           - type: divider
           - entity: button.rate_of_rise_creek_run_inference_now
             name: Run inference now
@@ -306,6 +356,12 @@ views:
           - entity: sensor.rate_of_rise_creek_last_command
             name: Last command
             secondary_info: last-changed
+          - type: divider
+          # Readings Home Assistant missed, filled in from the v2 gateway's SD card.
+          - entity: sensor.rate_of_rise_creek_backfill_status
+            name: Gap filling
+          - entity: button.rate_of_rise_creek_prune_gateway_store
+            name: Prune gateway SD card
 
       # Phase 3: the storm record and the lag it is being used to measure.
       - type: entities
@@ -365,54 +421,86 @@ views:
             name: Candidate model
           - entity: binary_sensor.rate_of_rise_creek_candidate_ready
             name: Candidate ready to promote
+          - entity: update.rate_of_rise_update
+            name: Add-on update
 
       - type: markdown
         title: Model review
         content: |
-          ### Active vs candidate
+          {% set reg = 'sensor.rate_of_rise_creek_active_model' %}
+          {% set ready_e = 'binary_sensor.rate_of_rise_creek_candidate_ready' %}
+          {% set a = state_attr(reg, 'active_metrics') or {} %}{% set c = state_attr(reg, 'candidate_metrics') or {} %}
+          {% set checks = state_attr(ready_e, 'candidate_checks') or [] %}
+          {% set ready_reason = state_attr(ready_e, 'candidate_ready_reason') %}
+          {% set has_candidate = states('sensor.rate_of_rise_creek_candidate_model') not in ['none', 'unknown', 'unavailable'] %}
+          ### What this is
+
+          Every night the add-on studies all the storms recorded so far and builds a fresh **candidate** model. The **active** model is the one in use now. A candidate only replaces it when you press **Promote**. To judge a candidate, the newest fifth of the record is held back and never shown to it. It is then asked to call those weeks as if they were happening live, and marked against what the creek really did.
+
+          {% if not has_candidate %}
+          ### No candidate yet
+          Nothing is waiting to be reviewed.
+          {% elif is_state(ready_e, 'on') %}
+          ### ✅ The candidate is ready to promote
+          It passed every check below. Promoting is still your call.
+          {% else %}
+          ### ⏳ The candidate is not ready
+          It failed at least one check below (marked ❌). You can still promote it, but it has not earned it.
+          {% endif %}
+
+          {% for line in checks %}
+          - {{ line }}
+          {% endfor %}
+          {% if has_candidate and not checks and ready_reason %}
+          - {{ ready_reason }}
+          {% endif %}
+
+          {% if c.get('rises') is none and has_candidate and c.get('roc_auc') is not none %}
+          _This candidate was built before rise-by-rise scoring (0.28.8). Tonight's retrain adds "warned ahead of N of M rises" to the list._
+          {% endif %}
+
+          {% if state_attr(reg, 'active_validated') == false %}
+          ⚠️ **The model in use now was never tested**, or it caught nothing when it was.
+          {% endif %}
+
+          {% if state_attr('sensor.rate_of_rise_creek_model_health', 'ml_drives_alerts') %}
+          🔔 **The active model can raise alerts** (add-on option *Let the learned model raise alerts* is on): Watch at 20 %, Warning at 50 %, and Emergency at 80 % once the creek itself agrees. It can only add an alert, never cancel one.
+          {% else %}
+          🔕 **The model is only watching**: alerts come from the fixed rules. Its opinion is the *ML shadow probability* row above — model `{{ state_attr('sensor.rate_of_rise_creek_model_health', 'shadow_model') or 'none' }}`.
+          {% endif %}
+
+          ### What the words mean
+
+          - **A rise** — the creek reaching Warning level: 2 ft deep, or climbing faster than 3 in an hour.
+          - **Warned ahead** — the model was at 50 % or more at some point in the 3 hours before that, while there was still time to act.
+          - **False alarm** — it went to 50 % or more and no rise followed.
+          - **Hit rate / caught** — of all the 5-minute readings taken in the 3 hours before a rise, the share where the model was already saying "yes". A long storm has hundreds of these, so this number mostly describes the biggest storm.
+          - **False-alarm rate** — of all the readings where it said "yes", the share where nothing followed. *It is not 100 % minus the hit rate*: one counts the times the creek rose, the other counts the times the model spoke.
+          - **AUC** — how well it ranks risky moments above calm ones. 0.50 is a coin flip, 1.00 is perfect.
+
+          ### Promote and Rollback
+
+          **Promote** puts the candidate in charge. **Rollback** undoes the last promote; with no earlier model to go back to, it returns to the fixed rules.
+
+          <details><summary>All the numbers</summary>
 
           | Metric | Active | Candidate |
           |---|---|---|
-          | Version | `{{ states('sensor.rate_of_rise_creek_active_model') }}` | `{{ states('sensor.rate_of_rise_creek_candidate_model') }}` |
-          {% set a = state_attr('sensor.rate_of_rise_creek_active_model', 'active_metrics') or {} %}{% set c = state_attr('sensor.rate_of_rise_creek_active_model', 'candidate_metrics') or {} %}{% set keys = (a.keys() | list + c.keys() | list) | unique | reject('eq', 'note') | list -%}
+          | Version | `{{ states(reg) }}` | `{{ states('sensor.rate_of_rise_creek_candidate_model') }}` |
+          {% set keys = (a.keys() | list + c.keys() | list) | unique | reject('in', ['note', 'active_same_test', 'top_inputs']) | list -%}
           {% for k in keys %}| {{ k }} | {{ a.get(k, '—') }} | {{ c.get(k, '—') }} |
           {% endfor %}
+
+          {% set same = c.get('active_same_test') %}{% if same %}
+          **On the same held-back weeks**, the active model scored: {% for k, v in same.items() if k != 'version' %}{{ k }} {{ v }}{{ ', ' if not loop.last }}{% endfor %}.
+          {% endif %}
+
+          {% if c.get('top_inputs') %}**What the candidate leans on:** {{ c.top_inputs | join(', ') }}.{% endif %}
 
           {{ '📋 **Active:** ' + a.note if a.get('note') else '' }}
           {{ '📋 **Candidate:** ' + c.note if c.get('note') else '' }}
 
-          {% if state_attr('sensor.rate_of_rise_creek_active_model', 'active_validated') == false %}
-          ⚠️ **The active model was never validated** — its held-out split could not
-          score it, or it caught none of the positives it was tested on (`hit_rate` 0).
-          {% endif %}
-
-          {% if state_attr('sensor.rate_of_rise_creek_model_health', 'ml_drives_alerts') %}
-          🔔 **ML drives alerts** (add-on option `ml_drives_alerts` is on): an active
-          model's probability alone raises Tier 3 at 50% and Tier 4 at 80%.
-          {% else %}
-          🔕 **ML is in shadow**: alerts use the threshold estimate. The model's view is the
-          *ML shadow probability* row above, recorded every loop — model:
-          `{{ state_attr('sensor.rate_of_rise_creek_model_health', 'shadow_model') or 'none' }}`.
-          {% endif %}
-
-          {% set ready_reason = state_attr('binary_sensor.rate_of_rise_creek_candidate_ready', 'candidate_ready_reason') %}
-          {% if is_state('binary_sensor.rate_of_rise_creek_candidate_ready', 'on') %}
-          ✅ **Candidate is ready to promote**: {{ ready_reason }}.
-          {% elif ready_reason and ready_reason != 'no candidate' %}
-          ⏳ **Candidate not ready yet**: {{ ready_reason }}.
-          {% endif %}
-
-          #### Promote
-          Activates the candidate. "Ready" means it cleared low starting bars on its
-          held-out split (≥ 3 positives, AUC ≥ 0.60, hit rate ≥ 20 %, false alarms
-          ≤ 80 %). A candidate that did not is still promotable — the call is yours —
-          but it is flagged here and in the command result for as long as it stays
-          active.
-
-          #### Rollback
-          Undoes the last promote. With no earlier model to return to, it restores
-          the threshold estimate, so backing out a bad promotion never requires
-          editing `registry.json` by hand.
+          </details>
 
       - type: entities
         title: Ingestion health
@@ -508,6 +596,76 @@ views:
           - entity: sensor.outside_weather_station_rain_daily
             name: Rain today
             secondary_info: last-changed
+
+      # The radio link and the two gateways. "Radio recoveries" counts the times a gateway
+      # reset its own radio after 10 minutes of silence; read it next to "Cycles since boot"
+      # above (a node whose count carried on was transmitting all along).
+      - type: entities
+        title: Radio link & gateways
+        show_header_toggle: false
+        entities:
+          - entity: sensor.creek_gateway_creek_node_rssi
+            name: Signal at gateway v1
+          - entity: sensor.creek_gateway_v2_creek_node_rssi
+            name: Signal at gateway v2
+          - entity: sensor.outside_creek_gateway_creek_node_packets
+            name: Reports received (v1)
+          - entity: sensor.outside_creek_gateway_radio_recoveries
+            name: Radio recoveries (v1)
+          - entity: sensor.creek_gateway_v2_radio_recoveries
+            name: Radio recoveries (v2)
+          - entity: sensor.outside_creek_gateway_creek_node_radar_failures
+            name: Radar read failures
+          - entity: binary_sensor.outside_creek_gateway_creek_node_fast_sampling
+            name: Node sampling fast (creek rising)
+          - entity: sensor.creek_gateway_node_ota_status
+            name: Node firmware push
+          - type: divider
+          - entity: sensor.creek_gateway_wifi_signal
+            name: Gateway v1 Wi-Fi
+          - entity: sensor.creek_gateway_uptime
+            name: Gateway v1 uptime
+          - entity: button.outside_creek_gateway_restart_creek_gateway
+            name: Restart gateway v1
+          - type: divider
+          - entity: sensor.creek_gateway_v2_wifi_signal
+            name: Gateway v2 Wi-Fi
+          - entity: sensor.creek_gateway_v2_uptime
+            name: Gateway v2 uptime
+          - entity: sensor.creek_gateway_v2_gateway_battery_level
+            name: Gateway v2 battery
+          - entity: binary_sensor.creek_gateway_v2_store_sd_fault
+            name: Gateway v2 SD card fault
+            card_mod: *ok_or_x
+          - entity: sensor.creek_gateway_v2_store_free_space
+            name: ↳ free space
+          - entity: sensor.creek_gateway_v2_store_node_records
+            name: ↳ creek readings stored
+          - entity: sensor.creek_gateway_v2_store_clock_source
+            name: ↳ clock
+          - entity: sensor.creek_gateway_v2_ecowitt_poll_failures
+            name: Weather station poll failures
+
+      - type: entities
+        title: Creek node battery
+        show_header_toggle: false
+        entities:
+          - entity: sensor.creek_node_battery_level
+            name: Battery
+          - entity: sensor.creek_node_battery_days_remaining
+            name: Days remaining
+          - entity: sensor.creek_node_battery_predawn
+            name: Before dawn (the true reading)
+          - entity: sensor.creek_node_battery_max_24h
+            name: Highest in 24 h
+          - entity: binary_sensor.creek_node_pack_trend
+            name: Pack trend
+          - entity: binary_sensor.creek_node_pack_replace_now
+            name: Replace pack now
+            card_mod: *ok_or_x
+          - entity: binary_sensor.creek_gauge_unhealthy
+            name: Gauge unhealthy
+            card_mod: *ok_or_x
 
       - type: entities
         title: Watchdogs

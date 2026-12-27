@@ -47,8 +47,8 @@ def _substitute(raw: str, subs: dict) -> str:
     return raw
 
 
-def load_gateway() -> dict:
-    raw = GATEWAY.read_text(encoding="utf-8")
+def load_gateway(path: Path | None = None) -> dict:
+    raw = (path or GATEWAY).read_text(encoding="utf-8")
     subs = yaml.load(raw, Loader=_EsphomeLoader).get("substitutions", {})
     return yaml.load(_substitute(raw, subs), Loader=_EsphomeLoader)
 
@@ -57,13 +57,14 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-def gateway_entity_ids() -> dict[str, str]:
-    """{entity name: entity_id} for every named entity the gateway declares.
+def gateway_entity_ids(path: Path | None = None) -> dict[str, str]:
+    """{entity name: entity_id} for every named entity a gateway declares (the v1 gateway
+    unless `path` names another base file).
 
-    Covers both the plain platform lists and the named sub-sensors the rfm69_gateway
-    component nests one level down (distance/battery_voltage/rssi/...).
+    Covers both the plain platform lists and the named sub-sensors the rfm69_gateway and
+    creek_store components nest one level down (distance/battery_voltage/rssi/...).
     """
-    doc = load_gateway()
+    doc = load_gateway(path)
     prefix = doc["esphome"]["friendly_name"]
     out = {}
 
@@ -85,9 +86,11 @@ def gateway_entity_ids() -> dict[str, str]:
     # implicitly: everything it exposes is a sensor except the two called out here.
     non_sensor = {"node_status": "binary_sensor", "ota_status": "text_sensor",
                   "reset_cause": "text_sensor"}
-    for key, value in (doc.get("rfm69_gateway") or {}).items():
-        if isinstance(value, dict) and "name" in value:
-            add(value["name"], non_sensor.get(key, "sensor"))
+    non_sensor.update({"sd_fault": "binary_sensor", "clock_source": "text_sensor"})
+    for block in ("rfm69_gateway", "creek_store"):
+        for key, value in (doc.get(block) or {}).items():
+            if isinstance(value, dict) and "name" in value:
+                add(value["name"], non_sensor.get(key, "sensor"))
     return out
 
 
@@ -112,6 +115,13 @@ def test_gateway_publishes_the_node_status_entity_the_addon_reads():
         f"add-on reads {expected!r} but the gateway publishes {sorted(ids)}")
 
 
+GATEWAY_V2 = ROOT / "firmware" / "esp32s3_feather_gateway" / "gateway.base.yaml"
+# ha-packages/creek_node_health.yaml's statistics-platform sensors: package entities, but
+# not template ones, so package_entity_ids() does not list them.
+PACKAGE_PLATFORM_SENSORS = {"sensor.creek_node_battery_predawn",
+                            "sensor.creek_node_battery_max_24h"}
+
+
 def test_dashboard_creek_entities_are_published_by_the_gateway():
     """The dashboard's non-add-on `sensor.creek_*` references must come from the gateway.
 
@@ -127,8 +137,13 @@ def test_dashboard_creek_entities_are_published_by_the_gateway():
     # references; scanning them would fail the test on its own documentation.
     dash = "\n".join(line for line in DASHBOARD.read_text(encoding="utf-8").splitlines()
                      if not line.lstrip().startswith("#"))
-    referenced = set(re.findall(r"\bsensor\.creek_[a-z0-9_]+\b", dash)) - package_entity_ids()
-    published = set(gateway_entity_ids().values())
+    referenced = (set(re.findall(r"\bsensor\.creek_[a-z0-9_]+\b", dash))
+                  - package_entity_ids() - PACKAGE_PLATFORM_SENSORS)
+    # Both gateways: the Operator tab's "Radio link & gateways" card (0.28.8) shows the v2
+    # gateway beside v1. An ESPHome text_sensor is a `sensor` in Home Assistant.
+    published = {entity_id.replace("text_sensor.", "sensor.", 1)
+                 for path in (GATEWAY, GATEWAY_V2)
+                 for entity_id in gateway_entity_ids(path).values()}
     missing = sorted(referenced - published)
     assert not missing, f"dashboard references entities the gateway does not publish: {missing}"
 
@@ -714,6 +729,16 @@ def test_gateway_resets_its_radio_after_a_silence():
     start = _method_body(gateway, "RadioStart start_radio_()")
     assert "reset_pin_" in start and "initialize(" in start and "encrypt(" in start, (
         "start_radio_() must pulse reset, initialize and restore encryption")
+
+
+def test_the_first_packet_after_a_radio_recovery_says_how_long_it_took():
+    """Seconds after a reset means the gateway was deaf; hours means the node was down. The
+    recovery counter alone cannot tell those apart."""
+    gateway = GATEWAY_H.read_text(encoding="utf-8")
+    recover = _method_body(gateway, "void recover_radio_()")
+    assert "recovered_since_packet_ = true" in recover
+    assert "status_set_warning()" in recover, "a radio that will not restart is not shown"
+    assert "Node heard again" in gateway and "recovered_since_packet_ = false" in gateway
 
 
 def test_radio_recovery_never_runs_during_an_ota():

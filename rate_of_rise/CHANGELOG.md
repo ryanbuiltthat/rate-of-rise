@@ -3,6 +3,59 @@
 All notable changes to the **Rate of Rise** add-on are documented here.
 The version matches `version:` in `config.yaml`; bump it to trigger the GUI Update button.
 
+## 0.28.8
+
+- **A candidate is now judged rise by rise, and the "ready" bars are higher.** On
+  2026-12-26 a candidate read "ready: caught 49 % of 749 held-out positives, 4 % false
+  alarms". Both numbers count 5-minute rows. About two thirds of those rows came from the
+  12/24-25 storm, and some 14 hours of the "misses" were the creek falling but still above
+  2 ft. Scored by rise, the same candidate warned ahead of 5 of the 7 rises in its held-out
+  weeks, a median 2 h 29 min early, with 1 alarm that had no rise near it. Each candidate's
+  metrics now carry:
+  - `rises`, `rises_warned`, `rise_lead_minutes`: the Warning-level rises in the held-out
+    window, how many the model flagged at 50 % before the creek got there, and the median
+    lead. Warning-level rows less than 3 h apart are one rise.
+  - `false_alarms`: separate alarms with no rise within 3 h either side.
+  - `early_hit_rate`: the hit rate leaving out rows where the creek is already at Warning.
+  - `top_input`, `top_input_share`: the input it leans on most, as a number.
+  - `active_same_test` also holds the active model's rise counts on the same weeks.
+- **New bars** (`READY_*` in `app/registry.py`): AUC ≥ 0.80 (was 0.60), hit rate ≥ 35 %
+  (was 20 %), false-alarm rate ≤ 30 % (was 80 %), at least 2 rises in the held-out window,
+  and at least half of them warned ahead of. A candidate trained before this version has
+  no rise counts and is judged on the first three until the next retrain.
+- **A model that leans on one input is flagged, not blocked.** Every model so far puts
+  88-89 % of its weight on the 6 h rain forecast. At 75 % or more the checks carry a
+  caution. Blocking on it would have blocked every candidate.
+- **The verdict in plain words.** `binary_sensor.rate_of_rise_creek_candidate_ready` has a
+  new `candidate_checks` attribute: one line per check, marked ✅, ❌ or ⚠️, written without
+  the statistics terms. The Model review card shows them, explains how a candidate is
+  tested, and defines hit rate, false-alarm rate and AUC. The full metric table is still
+  there, folded under "All the numbers".
+- **The add-on's settings have labels.** The Configuration tab showed raw option names
+  (`rate_of_rise_confirm_samples`). `translations/en.yaml` now gives every option a name
+  and a sentence or two on what it changes and when to touch it.
+- **New package `ha-packages/creek_house_water.yaml`: the Shelly Flood sensor at the
+  house.** Water at the sensor sounds both phones on the critical channel, with the creek's
+  depth and its distance below the bank in the message. Pausing creek alerts does not
+  silence it. A second sensor, *Creek House Water Sensor Problem*, turns on when the Shelly
+  cannot be trusted to report (probe unplugged, battery under 20 %, no check-in for two
+  days), since a silent sensor reads the same as a dry floor.
+  `script.creek_house_water_test` sends the real payload as a dry run.
+- **Dashboard.** The Flood Watch tab says how far the creek is below the top of the bank
+  and has a *Water at the house* card. *Now* gains the rate of rise, the change over the
+  last hour and both rise probabilities. The Operator tab gains *Radio link & gateways*
+  (signal, radio recoveries, both gateways' health, the v2 SD store), *Creek node battery*,
+  the two alarm tests, gap-filling status and the SD prune button.
+
+- **Gateway firmware:** the first packet after a radio reset logs how long it took to
+  arrive, and a reset that fails shows as a device warning. Needs a Device Builder
+  install on each gateway.
+
+**Deploying:** press Update. Copy `ha-packages/creek_house_water.yaml` to
+`/config/ha-packages/` and `dashboards/creek_flood_watch.yaml` to `/config/dashboards/`,
+then reload all YAML. Run *Test the house-water alarm* from the Operator tab once. The
+rise counts appear with the first retrain after the update.
+
 ## 0.28.7
 
 - **A candidate is now compared with the active model on the same storms.** The nightly

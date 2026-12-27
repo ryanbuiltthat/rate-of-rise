@@ -470,6 +470,46 @@ def test_train_end_to_end_with_backfilled_rows_keeps_lead_time_inside_the_horizo
         assert 0 < m["lead_time_minutes"] <= t.HORIZON_MINUTES
 
 
+def test_danger_episodes_join_rows_closer_than_the_gap():
+    hour = 3600.0
+    ts = [0, 300, 600, 2 * hour, 2 * hour + 300, 9 * hour, 9 * hour + 300]
+    assert t.danger_episodes(ts, gap_seconds=3 * hour) == [
+        (0.0, 2 * hour + 300), (9 * hour, 9 * hour + 300)]
+    assert t.danger_episodes([]) == []
+
+
+def test_rise_metrics_count_rises_warned_ahead_and_stray_alarms():
+    hour = 3600.0
+    ts = np.arange(0, 40 * hour, 300.0)
+    # Two rises: 10 h-11 h and 30 h-31 h.
+    episodes = [(10 * hour, 11 * hour), (30 * hour, 31 * hour)]
+    proba = np.zeros(len(ts))
+    proba[(ts >= 8 * hour) & (ts < 11 * hour)] = 0.9     # warned 2 h ahead of the first
+    proba[(ts >= 30 * hour) & (ts < 31 * hour)] = 0.9    # the second only once it was there
+    proba[(ts >= 20 * hour) & (ts < 20.5 * hour)] = 0.9  # one alarm with no rise near it
+    proba[(ts >= 22 * hour) & (ts < 22.5 * hour)] = 0.9  # ...and another, 1.5 h later
+    m = t._rise_metrics(ts, proba, episodes, 0.5)
+    assert m == {"rises": 2, "rises_warned": 1, "rise_lead_minutes": 120.0,
+                 "false_alarms": 2}, m
+    # A rise that began before the held-out window opened is not one of its rises, but an
+    # alarm during it is not a stray one either.
+    late = ts[ts >= 10.5 * hour]
+    m = t._rise_metrics(late, proba[ts >= 10.5 * hour], episodes, 0.5)
+    assert m["rises"] == 1 and m["rises_warned"] == 0 and m["false_alarms"] == 2, m
+    assert t._rise_metrics(ts[:0], proba[:0], episodes, 0.5)["rises"] == 0
+
+
+def test_train_reports_rises_and_the_input_it_leans_on_most():
+    with tempfile.TemporaryDirectory() as d:
+        result = t.train(_synthetic_storms(), Path(d))
+    m = result.metrics
+    assert m["rises"] >= 1 and 0 <= m["rises_warned"] <= m["rises"], m
+    assert m["false_alarms"] >= 0
+    assert m["early_hit_rate"] is None or 0.0 <= m["early_hit_rate"] <= 1.0
+    assert m["top_inputs"][0].startswith(m["top_input"]), m
+    assert 0.0 < m["top_input_share"] <= 1.0
+
+
 def test_load_artifact_missing_version_fails_open():
     with tempfile.TemporaryDirectory() as d:
         booster, meta = t.load_artifact(Path(d), "gbm-does-not-exist")

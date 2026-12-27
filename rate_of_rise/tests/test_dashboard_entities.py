@@ -101,6 +101,35 @@ EXTERNAL = {
     # (41e6caf) and is a plain template-sensor id, not device-prefixed — the live install's
     # copy of that package hasn't been updated to rate_of_rise_service_stale either.
     "binary_sensor.creek_modeling_service_stale",
+    # The Operator tab's "Radio link & gateways" card (0.28.8). Both gateways' diagnostics, by
+    # the ids the live install assigned: v1 entities carry either prefix depending on when
+    # they were registered (see above), v2 entities are `creek_gateway_v2_*`.
+    "sensor.creek_gateway_creek_node_rssi",
+    "sensor.creek_gateway_node_ota_status",
+    "sensor.creek_gateway_uptime",
+    "sensor.creek_gateway_wifi_signal",
+    "sensor.outside_creek_gateway_creek_node_packets",
+    "sensor.outside_creek_gateway_creek_node_radar_failures",
+    "sensor.outside_creek_gateway_radio_recoveries",
+    "binary_sensor.outside_creek_gateway_creek_node_fast_sampling",
+    "button.outside_creek_gateway_restart_creek_gateway",
+    "sensor.creek_gateway_v2_creek_node_rssi",
+    "sensor.creek_gateway_v2_radio_recoveries",
+    "sensor.creek_gateway_v2_uptime",
+    "sensor.creek_gateway_v2_wifi_signal",
+    "sensor.creek_gateway_v2_gateway_battery_level",
+    "sensor.creek_gateway_v2_store_free_space",
+    "sensor.creek_gateway_v2_store_node_records",
+    "sensor.creek_gateway_v2_store_clock_source",
+    "sensor.creek_gateway_v2_ecowitt_poll_failures",
+    "binary_sensor.creek_gateway_v2_store_sd_fault",
+    # ha-packages/creek_node_health.yaml, from its statistics and trend platforms, which
+    # package_entity_ids() does not read (it reads template entities and keyed helpers).
+    "sensor.creek_node_battery_predawn",
+    "sensor.creek_node_battery_max_24h",
+    "binary_sensor.creek_node_pack_trend",
+    # The Supervisor's own update entity for this add-on.
+    "update.rate_of_rise_update",
 }
 
 ENTITY_PATTERN = re.compile(r"\b(?:binary_sensor|sensor|button)\.[a-z0-9_]+\b")

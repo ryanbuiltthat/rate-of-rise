@@ -91,7 +91,9 @@ against held-out data and caught something there (`registry.is_validated`: it ne
 nonzero hit rate, not only an AUC). Since 0.28.7 the active model is also scored on each
 candidate's held-out rows, at the Watch (20 %) and Warning (50 %) cut-offs, so the two are
 compared on the same storms; a candidate behind on hits and false alarms at both is not
-marked ready. Promotion and rollback are explicit commands, and
+marked ready. Since 0.28.8 a candidate is also scored rise by rise (how many Warning-level
+rises it flagged before the creek got there, how early, and how many alarms had no rise
+near them), and must have warned ahead of at least half of them to be marked ready. Promotion and rollback are explicit commands, and
 `min_events_for_ml` (default 10 storms) must be met before a promoted model can drive
 alerts.
 

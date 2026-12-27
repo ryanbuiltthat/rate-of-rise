@@ -726,7 +726,10 @@ after `radio_recovery_timeout` (default 10 min, `0` turns it off) without a pack
 component pulses RST, runs `initialize()` again and goes back to listening. It does this
 again each timeout for as long as the silence lasts, never during an OTA, and never marks the
 component failed. Each reset logs a warning with `OPMODE`, both IRQ flag registers and the
-DIO0 level. `PAYLOADREADY=set` with `DIO0=1` confirms the stuck-interrupt case. The
+DIO0 level. `PAYLOADREADY=set` with `DIO0=1` confirms the stuck-interrupt case. The first
+packet after a reset logs `Node heard again Ns after radio recovery N`: seconds means the
+gateway was the deaf one, hours means the node was down. A reset that fails to restart the
+radio shows as a warning on the device until a later one works. The
 `Radio Recoveries` entity counts resets since boot. It also climbs while the node itself is
 down, so read it next to the node's cycle counter: a node that resumes with its cycle count
 continuing, right after a reset, was transmitting all along and the gateway was the one that

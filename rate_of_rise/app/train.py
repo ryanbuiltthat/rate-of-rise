@@ -377,7 +377,8 @@ def _cutoff_metrics(y_test, proba, cutoff: float) -> dict:
     return {"hit_rate": hit, "false_alarm_rate": fa}
 
 
-def _active_on_same_test(data_dir: Path, version: str | None, x_test, y_test) -> dict | None:
+def _active_on_same_test(data_dir: Path, version: str | None, x_test, y_test,
+                         ts_test=None, episodes=None) -> dict | None:
     """The active model scored on the candidate's held-out rows.
 
     The active model's own metrics came from the test split of the night it was trained,
@@ -398,32 +399,105 @@ def _active_on_same_test(data_dir: Path, version: str | None, x_test, y_test) ->
                                      meta.get("scale_pos_weight", 1.0))
     warning = _cutoff_metrics(y_test, proba, WARNING_PROBABILITY)
     watch = _cutoff_metrics(y_test, proba, WATCH_PROBABILITY)
-    return {"version": version,
-            "hit_rate": warning["hit_rate"],
-            "false_alarm_rate": warning["false_alarm_rate"],
-            "watch_hit_rate": watch["hit_rate"],
-            "watch_false_alarm_rate": watch["false_alarm_rate"],
-            "roc_auc": round(float(roc_auc_score(y_test, proba)), 3)}
+    out = {"version": version,
+           "hit_rate": warning["hit_rate"],
+           "false_alarm_rate": warning["false_alarm_rate"],
+           "watch_hit_rate": watch["hit_rate"],
+           "watch_false_alarm_rate": watch["false_alarm_rate"],
+           "roc_auc": round(float(roc_auc_score(y_test, proba)), 3)}
+    if ts_test is not None and episodes is not None:
+        out.update(_rise_metrics(ts_test, proba, episodes, WARNING_PROBABILITY))
+    return out
 
 
 TOP_INPUTS = 8
+
+
+def _input_shares(booster) -> list[tuple[str, float]]:
+    """(input, share of total split gain), largest first."""
+    gain = booster.get_score(importance_type="total_gain")
+    total = sum(gain.values())
+    if not total:
+        return []
+    return sorted(((name, value / total) for name, value in gain.items()),
+                  key=lambda kv: kv[1], reverse=True)
 
 
 def _top_inputs(booster, n: int = TOP_INPUTS) -> list[str]:
     """The inputs the booster leans on most, by share of total split gain, as
     "name 34%" strings. Shows what a new input changed: a model that suddenly hangs most
     of its decisions on one column is the first thing to look at when its skill moves."""
-    gain = booster.get_score(importance_type="total_gain")
-    total = sum(gain.values())
-    if not total:
+    return [f"{name} {share:.0%}" for name, share in _input_shares(booster)[:n]]
+
+
+# --- Scoring by rise, not by row ------------------------------------------------------
+# hit_rate counts 5-minute rows, and most positive rows sit inside one long storm, many of
+# them while the creek is already at Warning. On 2026-12-26 a candidate "caught 49 %" of 749
+# rows, about two thirds of them from the 12/24-25 storm, and some 14 h of the "misses" were
+# the creek falling but still above 2 ft. What an alert is for is the rise: did it speak
+# before the creek got there, how early, and how often did it speak for nothing.
+
+# Warning-level rows closer together than this are one rise. The label horizon, so two
+# crests of one storm (12/24: 2.66 ft at 07:00, 2.95 ft at 16:00, 1.92 ft between) that the
+# label joins are scored as one.
+RISE_GAP_SECONDS = HORIZON_MINUTES * 60
+# Alarm rows closer together than this are one alarm.
+ALARM_GAP_SECONDS = 3600
+
+
+def danger_episodes(danger_ts, gap_seconds: float = RISE_GAP_SECONDS) -> list[tuple[float, float]]:
+    """(onset, end) of each Warning-level rise: runs of `danger_ts` (timestamps of rows
+    where the Warning condition held) with no gap longer than `gap_seconds` inside them."""
+    ts = np.sort(np.asarray(danger_ts, dtype=float))
+    if not len(ts):
         return []
-    ranked = sorted(gain.items(), key=lambda kv: kv[1], reverse=True)[:n]
-    return [f"{name} {value / total:.0%}" for name, value in ranked]
+    breaks = np.flatnonzero(np.diff(ts) > gap_seconds)
+    starts = np.concatenate(([0], breaks + 1))
+    ends = np.concatenate((breaks, [len(ts) - 1]))
+    return [(float(ts[s]), float(ts[e])) for s, e in zip(starts, ends)]
+
+
+def _rise_metrics(ts_test, proba, episodes, cutoff: float,
+                  horizon_seconds: float = HORIZON_MINUTES * 60) -> dict:
+    """How the model did on each Warning-level rise in the held-out window, at one cut-off.
+
+      rises               rises whose onset falls inside the held-out window
+      rises_warned        of those, how many it flagged before the creek reached Warning
+                          (any row at or over the cut-off in the horizon before the onset)
+      rise_lead_minutes   median minutes between its first such flag and the onset
+      false_alarms        separate alarms raised with no rise near them: runs of flagged
+                          rows outside every rise's window (horizon before the onset to
+                          RISE_GAP_SECONDS after its end), runs split at ALARM_GAP_SECONDS
+
+    A near miss (the creek tops out at 1.99 ft) counts as a false alarm, as the label has it.
+    """
+    ts_test = np.asarray(ts_test, dtype=float)
+    flagged = np.asarray(proba) >= cutoff
+    out = {"rises": 0, "rises_warned": 0, "rise_lead_minutes": None, "false_alarms": 0}
+    if not len(ts_test):
+        return out
+    leads = []
+    near_a_rise = np.zeros(len(ts_test), dtype=bool)
+    for onset, end in episodes:
+        near_a_rise |= (ts_test >= onset - horizon_seconds) & (ts_test <= end + RISE_GAP_SECONDS)
+        if not ts_test[0] < onset <= ts_test[-1]:
+            continue
+        out["rises"] += 1
+        ahead = flagged & (ts_test >= onset - horizon_seconds) & (ts_test < onset)
+        if ahead.any():
+            out["rises_warned"] += 1
+            leads.append((onset - ts_test[ahead].min()) / 60.0)
+    if leads:
+        out["rise_lead_minutes"] = round(float(np.median(leads)), 1)
+    stray = ts_test[flagged & ~near_a_rise]
+    if len(stray):
+        out["false_alarms"] = int(1 + (np.diff(stray) > ALARM_GAP_SECONDS).sum())
+    return out
 
 
 def _skill_metrics(booster, x_test, y_test, ts_test, danger_ts,
                    scale_pos_weight: float = 1.0) -> dict:
-    """Hit rate, false-alarm rate, and mean lead time on the held-out split.
+    """Hit rate, false-alarm rate and lead time on the held-out split, by row and by rise.
 
     Every metric is None rather than a misleading 0.0 when the test split cannot
     support it — most commonly because it landed single-class, which is the norm
@@ -463,12 +537,22 @@ def _skill_metrics(booster, x_test, y_test, ts_test, danger_ts,
     metrics["watch_hit_rate"] = watch["hit_rate"]
     metrics["watch_false_alarm_rate"] = watch["false_alarm_rate"]
 
+    danger_ts = np.asarray(danger_ts, dtype=float)
+    # The same question rise by rise (see _rise_metrics), at the Warning cut-off.
+    metrics.update(_rise_metrics(ts_test, proba, danger_episodes(danger_ts),
+                                 WARNING_PROBABILITY))
+    # hit_rate again, leaving out rows where the creek is already at Warning: flagging
+    # those is not a warning, and missing them (a creek falling through 2 ft with the rain
+    # over) is not a miss anyone would feel.
+    ahead = (np.asarray(y_test) == 1) & ~np.isin(np.asarray(ts_test, dtype=float), danger_ts)
+    metrics["early_hit_rate"] = (round(float((pred[ahead] == 1).mean()), 3)
+                                 if ahead.any() else None)
+
     # Lead time: for each row correctly flagged positive, how far ahead of the actual
     # onset was it? Found by walking forward from the row to the nearest later sample
     # where the raw (un-shifted) condition is true — the same lookup label_forward did,
     # kept separate here because a metric needs the moment danger arrived, not just
     # whether it did.
-    danger_ts = np.asarray(danger_ts, dtype=float)
     leads = []
     for t, is_tp in zip(ts_test, (pred == 1) & (y_test == 1)):
         if not is_tp:
@@ -531,7 +615,11 @@ def train(frame, data_dir: Path, active_version: str | None = None) -> TrainResu
     metrics.update({"horizon_minutes": HORIZON_MINUTES,
                     "train_rows": int(len(x_train)), "train_positives": n_pos,
                     "top_inputs": _top_inputs(booster)})
-    same_test = _active_on_same_test(data_dir, active_version, x_test, y_test)
+    shares = _input_shares(booster)
+    if shares:
+        metrics["top_input"], metrics["top_input_share"] = shares[0][0], round(shares[0][1], 3)
+    same_test = _active_on_same_test(data_dir, active_version, x_test, y_test,
+                                     ts_test, danger_episodes(danger_ts))
     if same_test is not None:
         metrics["active_same_test"] = same_test
 
