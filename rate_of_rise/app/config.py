@@ -12,6 +12,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .exclusions import parse as parse_exclusions
+
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 _OPTIONS_JSON = DATA_DIR / "options.json"
 
@@ -95,6 +97,8 @@ class Config:
     mqtt_base_topic: str = "creek"
     publish_prefix: str = "creek"
     min_events_for_ml: int = 10
+    # (start_ts, end_ts) ranges no model learns from; see app/exclusions.py.
+    training_exclusions: list[tuple[float, float]] = field(default_factory=list)
 
     # Storm detection (app/storms.py). Tunable because they define what counts as one
     # storm, and the event log is the input to the lag analysis — a quiet window that is
@@ -230,6 +234,7 @@ class Config:
             ponding_saturation_pct=_num(env, "PONDING_SATURATION_PCT", 78.0),
             onsite_rain_rate_entity=opts.get("onsite_rain_rate_entity") or None,
             onsite_rain_total_entity=opts.get("onsite_rain_total_entity") or None,
+            training_exclusions=parse_exclusions(opts.get("training_exclusions")),
             ml_drives_alerts=bool(opts.get("ml_drives_alerts", False)),
             onsite_rain_daily_entity=opts.get("onsite_rain_daily_entity") or None,
             upstream_pws_ids=list(opts.get("upstream_pws_ids", [])),

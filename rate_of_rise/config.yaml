@@ -1,5 +1,5 @@
 name: Rate of Rise
-version: "0.28.8"
+version: "0.28.9"
 slug: rate_of_rise
 description: Rise probability, predicted crest and flood-probability inference, with nightly retrain, for the creek.
 url: https://github.com/ryanbuiltthat/rate-of-rise
@@ -157,6 +157,16 @@ options:
   # longer be re-backfilled. Nothing is ever pruned unless the button is pressed, and the
   # button does nothing while gateway_store_url is blank or points at a v1 gateway.
   gateway_store_prune_days: 90
+  # --- Readings to leave out of training ------------------------------------------------
+  # "start/end" in ISO 8601 with a Z or an offset; leave the end blank while it is still
+  # going on. For stretches when the gauge reported but its numbers meant nothing. Rows are
+  # skipped at training time only, never deleted. See app/exclusions.py.
+  training_exclusions:
+    # 2026-12-28 20:07 EST: the creek reached the radar. OPEN: add the end time once the
+    # water is back below the sensor's range AND the mount has been checked (the flow was
+    # hitting the sensor, so its height and angle may have changed). Until there is an end,
+    # nothing after this is ever learned from.
+    - "2026-12-29T01:07:44Z/"
 
 schema:
   log_level: list(trace|debug|info|notice|warning|error|fatal)
@@ -174,6 +184,8 @@ schema:
   rate_of_rise_window_minutes: float(5.0,60.0)
   max_stage_rise_in_min: float(0.5,20.0)
   ml_drives_alerts: bool
+  training_exclusions:
+    - str
   rise_1h_threshold_in: float(0.1,24.0)
   rise_3h_threshold_in: float(0.1,36.0)
   google_floods_api_key: password?

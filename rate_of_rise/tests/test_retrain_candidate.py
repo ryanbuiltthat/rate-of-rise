@@ -38,7 +38,7 @@ def _run(registry, metrics, version):
     service.train.train = lambda frame, data_dir, active_version=None: SimpleNamespace(
         version=version, metrics=metrics, model_path=tmp / "m", meta_path=tmp / "mm")
     try:
-        cfg = SimpleNamespace(min_events_for_ml=10)
+        cfg = SimpleNamespace(min_events_for_ml=10, training_exclusions=[])
         return service._retrain(cfg, _Dataset(), registry, _Model(), tmp)
     finally:
         service.train.train = real

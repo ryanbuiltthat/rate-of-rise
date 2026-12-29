@@ -3,6 +3,27 @@
 All notable changes to the **Rate of Rise** add-on are documented here.
 The version matches `version:` in `config.yaml`; bump it to trigger the GUI Update button.
 
+## 0.28.9
+
+- **New option `training_exclusions`: time ranges the models must not learn from.** On
+  2026-12-28 the creek rose to the radar itself. The link stayed up apart from one 7-minute
+  dropout, so nothing marked the readings bad, but the distance scattered between 0 and
+  7 in and the depth computed from it means nothing. The flood, rise and crest models and
+  the lag estimate now skip every row in a listed range. Whole rows go, not just the
+  stage: the flood model labels a row with no usable stage ahead of it "no danger".
+- **It ships with that range already in it, from 20:07:44 EST, and no end.** Until an end
+  is added, nothing recorded after that time is learned from. Alerting, live readings and
+  the recorded dataset are unaffected.
+
+### Deploying
+
+Update once the water is down: the update restarts the add-on, and alerts are not evaluated
+while it restarts. Waiting costs nothing, because the rows are skipped at training time.
+Do not promote a candidate trained between 2026-12-28 20:07 EST and this update. Then press
+Retrain. The flow was hitting the sensor, so before adding an end time re-measure the
+mount height and check the sensor's angle against a depth taken by hand. Then put the end
+time after the slash in the Configuration tab.
+
 ## 0.28.8
 
 - **A candidate is now judged rise by rise, and the "ready" bars are higher.** On

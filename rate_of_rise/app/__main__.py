@@ -23,6 +23,7 @@ from .config import DATA_DIR, SHARE_DIR, Config
 from .crest import TOLERANCE_IN as CREST_TOLERANCE_IN, CrestModel, train_crest
 from .dataset import DatasetWriter
 from .discovery import DiscoveryPublisher
+from .exclusions import drop_excluded
 from .features import DERIVED_KEYS, FeatureBuilder
 from .health import HealthTracker
 from .lag import estimate_lag, load_lag, save_lag
@@ -164,6 +165,12 @@ def _publish_model_health(cfg: Config, mqtt: MqttClient, rows: int, model: Model
     return method
 
 
+def _training_frame(cfg: Config, dataset: DatasetWriter):
+    """The dataset minus the operator's `training_exclusions`: what everything that learns
+    from the record (the three models and the lag estimate) reads."""
+    return drop_excluded(dataset.frame(), cfg.training_exclusions)
+
+
 def _retrain(cfg: Config, dataset: DatasetWriter, registry: ModelRegistry,
             model: Model, data_dir) -> str:
     """Fit a new candidate if the storm log has cleared the ML gate (spec §5).
@@ -174,7 +181,7 @@ def _retrain(cfg: Config, dataset: DatasetWriter, registry: ModelRegistry,
     """
     if model.event_count() < cfg.min_events_for_ml:
         return f"skipped (events={model.event_count()} < min_events_for_ml={cfg.min_events_for_ml})"
-    result = train.train(dataset.frame(), data_dir, registry.active_version)
+    result = train.train(_training_frame(cfg, dataset), data_dir, registry.active_version)
     if result is None:
         # Expected, not an error, until real storms give the label positive examples —
         # see train.py's module docstring. The event count alone does not guarantee that;
@@ -216,7 +223,7 @@ def _retrain_rise(cfg: Config, dataset: DatasetWriter, rise_models: RiseModels |
     The newest fit is used at once — these never drive a tier, so there is no Promote."""
     if rise_models is None:
         return "off"
-    frame = dataset.frame()
+    frame = _training_frame(cfg, dataset)
     windows = _storm_windows(storms)
     parts = []
     for horizon in HORIZONS_MIN:
@@ -246,7 +253,7 @@ def _retrain_crest(cfg: Config, dataset: DatasetWriter, crest_model: CrestModel 
     if crest_model is None:
         return "off"
     try:
-        result = train_crest(dataset.frame(), data_dir, _storm_windows(storms),
+        result = train_crest(_training_frame(cfg, dataset), data_dir, _storm_windows(storms),
                              cfg.rate_of_rise_confirm_samples, cfg.stage_max_age_minutes)
     except Exception:     # a failed fit leaves the previous model answering
         log.exception("crest model training failed")
@@ -276,7 +283,7 @@ def _nightly_batch(
 
     # First lag/response estimate (§7 Phase 3). Falls back to a downstream gauge while the
     # creek node is missing — that number is the sanity check, not the creek's lag.
-    lag = estimate_lag(dataset.frame(), _storm_windows(storms))
+    lag = estimate_lag(_training_frame(cfg, dataset), _storm_windows(storms))
     save_lag(DATA_DIR, lag)      # so a restart republishes it instead of showing unknown
     _publish_lag(mqtt, lag)
 
