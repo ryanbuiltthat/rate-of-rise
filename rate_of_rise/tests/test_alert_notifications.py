@@ -69,7 +69,7 @@ def script_steps():
 
 
 def render_variables(to_state=None, live=None, from_state="0", last_notified=None,
-                     removed=False):
+                     removed=False, running=0):
     """Render the automation's `variables:` block the way Home Assistant does -- in
     order, each template able to see the ones defined before it.
 
@@ -90,6 +90,8 @@ def render_variables(to_state=None, live=None, from_state="0", last_notified=Non
         "states": lambda e: (str(last_notified) if e == "input_number.creek_last_notified_tier"
                              else live["state"]),
         "state_attr": lambda _e, attr: live.get(attr),
+        # The automation's own state as it triggers; `current` counts runs in progress.
+        "this": SimpleNamespace(attributes={"current": running}),
     }
     if removed:
         # The entity was deleted: HA fires the trigger with to_state None.
@@ -367,6 +369,41 @@ def test_a_drop_is_held_and_a_rise_is_not():
     manual = render_variables(to_state=None, live={"state": "0", "label": "All-clear",
                                                    "why": ""}, last_notified=3)
     assert manual["hold_drop"] is False, "a dry run must never sit in a 15 min delay"
+
+
+def test_updates_while_the_tier_stays_down_do_not_restart_the_hold():
+    """2026-12-29: `why` carries the live stage, so nearly every poll fired the trigger and
+    restarted the 15 min hold. Emergency -> Warning was still unannounced 40 min later, and
+    a climb back to Emergency would have matched the last announced tier and been silent."""
+    warning = {"state": "3", "label": "Warning", "why": "stage 2.12 ft"}
+    kw = dict(to_state=warning, last_notified=4)
+    assert condition_passes(from_state="4", running=0, **kw), "the drop starts a hold"
+    assert not condition_passes(from_state="3", running=1, **kw), "only `why` changed"
+    assert not condition_passes(from_state="2", running=1, **kw), "still below what was announced"
+    assert not condition_passes(from_state="unavailable", running=1, **kw)
+    # Up again and back down is a new drop, so it gets a full hold.
+    assert condition_passes(from_state="4", running=1, **kw)
+    # A reload cancels the hold; the next update has to be able to start another.
+    assert condition_passes(from_state="3", running=0, **kw)
+
+
+def test_a_rise_always_gets_past_a_running_hold():
+    assert condition_passes(to_state={"state": "4", "label": "Emergency", "why": "x"},
+                            from_state="2", last_notified=3, running=1)
+
+
+def test_a_service_that_stops_during_the_hold_is_not_an_all_clear():
+    check = next(a["value_template"] for a in automation()["actions"]
+                 if a.get("condition") == "template" and "hold_drop" in a["value_template"])
+    env = jinja2.Environment()
+    def ok(state, tier, hold=True):
+        return env.from_string(check).render(
+            hold_drop=hold, tier=tier, last_notified=4, alert_entity="x",
+            states=lambda _e: state,
+            is_number=lambda v: str(v).replace(".", "", 1).isdigit()).strip() == "True"
+    assert ok("3", 3) and ok("0", 0) and ok("4", 4, hold=False)
+    assert not ok("4", 4), "climbed back during the hold"
+    assert not ok("unavailable", 0) and not ok("unknown", 0)
 
 
 def test_the_hold_is_the_first_action_and_the_state_is_reread_after_it():
