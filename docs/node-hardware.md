@@ -533,7 +533,7 @@ time the battery reading is the cell. It works from four things:
 
 | Verdict | When |
 | --- | --- |
-| replace now | pre-dawn < 3.50 V, or > 4.25 V (charger overcharging). Pushes to the phones |
+| replace now | pre-dawn < 3.50 V, or > 4.25 V (charger overcharging). Pushes to the operator's phone |
 | unhealthy | drain > 3× the quiet-day current, or < 3.90 V after a day with charge input, or no charge input and < 14 days of reserve |
 | healthy | otherwise, including a pack that is only waiting out the cold cutoff |
 
