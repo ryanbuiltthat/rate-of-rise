@@ -412,17 +412,152 @@ def test_an_alert_left_off_is_re_armed():
     assert rearm["actions"][0]["target"]["entity_id"] == trig["entity_id"]
 
 
-def test_every_phone_id_is_one_the_live_install_knows():
-    """The repo copy once carried a second-phone id that was not in HA's device registry.
-    Copying it over the live file would have failed the whole automation at load — both
-    phones silent, not just one. The ids here must match across every package."""
-    ids = {s["device_id"] for s in push_steps()}
-    health = yaml.safe_load((ROOT / "ha-packages" / "creek_node_health.yaml")
-                            .read_text(encoding="utf-8"))
-    for auto in health["automation"]:
-        steps = {a["device_id"] for a in auto["actions"] if "device_id" in a}
-        if steps:
-            assert steps == ids, (auto["id"], steps, ids)
+PRIMARY = "efa8fde8c961dd7d5c23feda71661457"
+
+# What each phone-pushing automation is for. A new one has to be put in a list here.
+OPERATOR_ONLY = {"creek_candidate_ready", "creek_house_water_sensor_problem"}
+# Data problems are the operator's, except a gauge blind during a storm: see
+# test_only_a_gauge_blind_during_a_storm_reaches_every_phone.
+EVERY_PHONE = {"creek_data_watchdog_push", "creek_data_watchdog_clear",
+               "creek_tier_change", "creek_house_water_detected", "creek_house_water_cleared"}
+
+
+def _device_ids(node):
+    """Every device_id under `node`, at any depth."""
+    if isinstance(node, dict):
+        return ([node["device_id"]] if "device_id" in node else []) + [
+            i for v in node.values() for i in _device_ids(v)]
+    if isinstance(node, list):
+        return [i for v in node for i in _device_ids(v)]
+    return []
+
+
+def test_operator_alerts_reach_only_the_primary_phone_and_water_alerts_reach_all():
+    """Also pins the ids: the repo copy once carried a second-phone id that was not in HA's
+    device registry, which would have failed the whole automation at load."""
+    everyone = {s["device_id"] for s in push_steps()}
+    assert PRIMARY in everyone and len(everyone) >= 2
+    seen = set()
+    for path in sorted((ROOT / "ha-packages").glob("*.yaml")):
+        for auto in yaml.safe_load(path.read_text(encoding="utf-8")).get("automation") or []:
+            ids = _device_ids(auto["actions"])
+            if not ids:
+                continue
+            seen.add(auto["id"])
+            assert auto["id"] in OPERATOR_ONLY | EVERY_PHONE, f"{auto['id']}: who gets it?"
+            want = {PRIMARY} if auto["id"] in OPERATOR_ONLY else everyone
+            assert set(ids) == want, (auto["id"], ids)
+    assert seen == OPERATOR_ONLY | EVERY_PHONE
+
+
+def _render_data_problem(entity, distance, unit="in", depth="37.5984268188477",
+                         telemetry_stale="off", frozen="on", trigger_id="gauge",
+                         want=None):
+    """(title, message, announced), or the variables named in `want`, of the data-problem push for one HA state."""
+    push = _health_automation("creek_data_watchdog_push")
+    live = {"sensor.outside_creek_gateway_sensor_distance": distance,
+            "sensor.creek_gateway_creek_depth": depth,
+            "binary_sensor.creek_telemetry_stale": telemetry_stale,
+            "binary_sensor.outside_rate_of_rise_creek_stage_frozen": frozen,
+            STORM: "on" if trigger_id == "storm" else "off",
+            "timer.creek_alerts_paused": "idle"}
+    env = jinja2.Environment()
+
+    def to_float(value, default=0.0):
+        try:
+            return float(value)
+        except ValueError:
+            return default
+    env.filters["float"] = to_float      # HA's: "unknown" gives the default
+    ctx = {"trigger": SimpleNamespace(entity_id=entity, id=trigger_id),
+           "states": lambda e: live.get(e, "unknown"),
+           "is_state": lambda e, v: live.get(e) == v,
+           "state_attr": lambda e, a: unit if a == "unit_of_measurement" else None}
+    for key, raw in push["variables"].items():
+        if isinstance(raw, str) and ("{{" in raw or "{%" in raw):
+            raw = env.from_string(raw).render(**ctx).strip()
+            raw = {"True": True, "False": False}.get(raw, raw)
+            raw = float(raw) if key == "depth" else raw
+        ctx[key] = raw
+    if want:
+        return [ctx[k] for k in want]
+    step = next(a for a in push["actions"] if "device_id" in a)
+    ok = all(env.from_string(c["value_template"]).render(**ctx).strip() == "True"
+             for c in push["conditions"])
+    return (env.from_string(step["title"]).render(**ctx),
+            env.from_string(step["message"]).render(**ctx), ok)
+
+
+FROZEN = "binary_sensor.outside_rate_of_rise_creek_stage_frozen"
+STALE = "binary_sensor.rate_of_rise_creek_stage_stale"
+STORM = "binary_sensor.rate_of_rise_creek_storm_in_progress"
+
+
+def test_water_at_the_radar_is_reported_as_high_water_not_a_radar_fault():
+    """2026-12-28 19:38: the depth was pinned at 37.6 in with 3.2 in of raw distance, and
+    the push said the radar was probably returning a stale value."""
+    for distance, unit in (("3.22834645669291", "in"), ("82", "mm")):
+        title, message, ok = _render_data_problem(FROZEN, distance, unit)
+        assert ok and title == "Creek above gauge range: at least 37.6 in", title
+        assert "at least 37.6 in deep" in message and "6.7 in below the top" in message
+        assert "stale value" not in message
+
+
+def test_a_frozen_reading_within_range_is_still_a_radar_problem():
+    for distance, unit in (("17.8", "in"), ("452", "mm"), ("unknown", "in")):
+        title, message, ok = _render_data_problem(FROZEN, distance, unit, depth="25.7")
+        assert ok and title.startswith("Creek data problem"), title
+        assert "stale value" in message
+
+
+def test_only_a_gauge_blind_during_a_storm_reaches_every_phone():
+    push = _health_automation("creek_data_watchdog_push")
+    others = {s["device_id"] for s in push_steps()} - {PRIMARY}
+    assert _device_ids([a for a in push["actions"] if "if" not in a]) == [PRIMARY]
+    branch = next(a for a in push["actions"] if "if" in a)
+    assert set(_device_ids(branch["then"])) == others
+    # is_critical itself (storm open and a gauge fault) is pinned below.
+    assert [c["value_template"] for c in branch["if"]] == ["{{ is_critical }}"]
+    env = jinja2.Environment()
+    for step in branch["then"]:
+        assert step["continue_on_error"] is True
+        assert "alarm_stream" in step["data"]["channel"]
+        for above, title, body in ((True, "STORM — Creek above gauge range", "higher than"),
+                                   (False, "STORM — Creek gauge is not working", "may not come")):
+            ctx = {"above_range": above, "headline": "Creek above gauge range"}
+            assert env.from_string(step["title"]).render(**ctx).strip() == title
+            assert body in env.from_string(step["message"]).render(**ctx)
+    # Whatever was sent is cleared from every phone on recovery.
+    clear = _health_automation("creek_data_watchdog_clear")
+    assert set(_device_ids([a for a in clear["actions"] if "if" not in a])) == others | {PRIMARY}
+
+
+def test_a_storm_opening_on_a_blind_gauge_alerts_every_phone():
+    trig = next(t for t in _health_automation("creek_data_watchdog_push")["triggers"]
+                if t["entity_id"] == STORM)
+    assert (trig["id"], trig["from"], trig["to"]) == ("storm", "off", "on")
+    want = ("entity", "is_critical", "push_tag")
+    # Reported as the fault itself, under its own tag, so its recovery clears the push.
+    assert _render_data_problem(STORM, "17.8", telemetry_stale="on", trigger_id="storm",
+                                want=want) == [
+        "binary_sensor.creek_telemetry_stale", True, "creek_watchdog_creek_telemetry_stale"]
+    title, message, ok = _render_data_problem(STORM, "17.8", depth="25.7", trigger_id="storm")
+    assert ok and title.startswith("STORM — Creek data problem") and "stale value" in message
+    title, _, ok = _render_data_problem(STORM, "3.2", trigger_id="storm")
+    assert ok and title.startswith("STORM — Creek above gauge range")
+
+
+def test_a_storm_opening_on_a_working_gauge_says_nothing():
+    assert not _render_data_problem(STORM, "17.8", frozen="off", trigger_id="storm")[2]
+
+
+def test_stage_stale_does_not_repeat_the_above_range_push():
+    assert not _render_data_problem(STALE, "3.2")[2]
+    title, _, ok = _render_data_problem(STALE, "3.2", frozen="off")
+    assert ok and title.startswith("Creek above gauge range")
+    # Link down: the distance is an old one, so this is an ordinary data problem.
+    title, _, ok = _render_data_problem(STALE, "3.2", telemetry_stale="on")
+    assert ok and title.startswith("Creek data problem")
 
 
 def _health_automation(auto_id):
@@ -434,7 +569,7 @@ def _health_automation(auto_id):
 def test_data_problems_reach_a_phone_not_just_the_dashboard():
     push = _health_automation("creek_data_watchdog_push")
     steps = [a for a in push["actions"] if "device_id" in a]
-    assert len(steps) >= 2 and all(s["continue_on_error"] is True for s in steps)
+    assert steps and all(s["continue_on_error"] is True for s in steps)
     watched = set()
     for t in push["triggers"]:
         ids = t["entity_id"] if isinstance(t["entity_id"], list) else [t["entity_id"]]
@@ -445,7 +580,8 @@ def test_data_problems_reach_a_phone_not_just_the_dashboard():
                  "binary_sensor.creek_modeling_service_stale",
                  "binary_sensor.rate_of_rise_creek_upstream_data_missing"):
         assert must in watched, must
-    # Every watched entity has its own advice text.
+    # Every watched entity has its own advice text. The storm flag is not a fault itself.
+    watched.discard(STORM)
     assert watched <= set(push["variables"]["advice"]), watched - set(push["variables"]["advice"])
 
 
@@ -460,6 +596,7 @@ def test_a_data_problem_is_critical_only_for_a_blind_gauge_during_a_storm():
     assert render(True, "gauge") == "True"
     assert render(False, "gauge") == "False"
     assert render(True, "rain") == "False"
+    assert render(True, "storm") == "True"
     for step in (a for a in push["actions"] if "device_id" in a):
         assert "alarm_stream" in step["data"]["channel"]
         assert "Creek Watch" in step["data"]["channel"], "no new channel names"
@@ -489,7 +626,7 @@ def test_telemetry_recovery_reports_the_node_diagnostics():
     assert any(isinstance(a, dict) and "delay" in a for a in then), (
         "no delay: the diagnostics from the same packet may not have landed yet")
     steps = [a for a in then if isinstance(a, dict) and "device_id" in a]
-    assert {s["device_id"] for s in steps} == {s["device_id"] for s in push_steps()}
+    assert {s["device_id"] for s in steps} == {PRIMARY}
     for step in steps:
         assert step["continue_on_error"] is True
         assert step["data"]["channel"] == "Creek Watch", "no new channel names"

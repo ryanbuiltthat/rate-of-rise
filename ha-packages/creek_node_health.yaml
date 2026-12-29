@@ -53,7 +53,7 @@
 # A fast drain on a quiet night cannot tell a weak pack from a load that is not switching
 # off (the SHDN wire, #17), so it says "unhealthy" with that reason, never "replace now".
 # "Replace now" is kept for a pack that is flat (< 3.50 V) or overcharged (> 4.25 V at
-# night), and it pushes to the phones through the data-problem automation below.
+# night), and it pushes to the operator's phone through the data-problem automation below.
 #
 # The pack's capacity is input_number.creek_node_pack_capacity_mah, set from the UI.
 # Change it when a different pack goes on the pole. 0 means "not set" and reads as the
@@ -303,6 +303,13 @@ automation:
   # for a fault that blinds the gauge WHILE a storm is open: that is the one combination
   # where the missing number is a missing alarm. Respects the pause in creek_warning.yaml,
   # so work on the node does not page anyone.
+  #
+  # OPERATOR ALERTS go to the primary phone only: this automation and the one below,
+  # "model candidate ready" (creek_warning.yaml) and "house flood sensor problem"
+  # (creek_house_water.yaml). Alerts about water (Creek Alert, water at the house and its
+  # all-clear) go to every phone.
+  # The exception is the critical case above. A gauge blind during a storm means the creek
+  # alerts everyone relies on may not come, so every phone hears that, in plain words.
   - id: creek_data_watchdog_push
     alias: "Creek: data problem"
     initial_state: true
@@ -326,6 +333,14 @@ automation:
         entity_id: binary_sensor.outside_rate_of_rise_creek_stage_implausible
         to: "on"
         id: gauge
+      # A storm opening while the gauge is already blind. That fault was pushed as an ordinary
+      # one when it began, before there was a storm to make it critical, so say it again.
+      # `from: "off"` keeps an HA or add-on restart mid-storm from repeating it.
+      - trigger: state
+        entity_id: binary_sensor.rate_of_rise_creek_storm_in_progress
+        from: "off"
+        to: "on"
+        id: storm
       # Rain inputs: not blinding on their own (the other gauge still reports), but a
       # storm recorded with one dark is a storm half-recorded.
       - trigger: state
@@ -344,12 +359,48 @@ automation:
     conditions:
       - condition: template
         value_template: "{{ not is_state('timer.creek_alerts_paused', 'active') }}"
+      # A storm opening with a working gauge is no data problem.
+      - condition: template
+        value_template: "{{ entity != '' }}"
+      # Stage Stale follows Stage Frozen by half an hour when the depth is pinned at its
+      # maximum. One "above gauge range" push is enough.
+      - condition: template
+        value_template: >-
+          {{ not (above_range and entity == 'binary_sensor.rate_of_rise_creek_stage_stale'
+                  and is_state('binary_sensor.outside_rate_of_rise_creek_stage_frozen', 'on')) }}
     variables:
-      entity: "{{ trigger.entity_id }}"
-      what: "{{ state_attr(trigger.entity_id, 'friendly_name') or trigger.entity_id }}"
+      # The fault being reported. When a storm opening is the trigger, the first gauge fault
+      # already on, most fundamental first; empty if there is none.
+      entity: >-
+        {% if trigger.id != 'storm' %}{{ trigger.entity_id }}
+        {%- else %}{% for f in ['binary_sensor.creek_telemetry_stale',
+                                'binary_sensor.creek_modeling_service_stale',
+                                'binary_sensor.outside_creek_gateway_creek_node_radar_fault',
+                                'binary_sensor.outside_rate_of_rise_creek_stage_implausible',
+                                'binary_sensor.outside_rate_of_rise_creek_stage_frozen',
+                                'binary_sensor.rate_of_rise_creek_stage_stale']
+                       if is_state(f, 'on') %}
+        {%- if loop.first %}{{ f }}{% endif %}{% endfor %}{% endif %}
+      what: "{{ state_attr(entity, 'friendly_name') or entity }}"
       storm: "{{ is_state('binary_sensor.rate_of_rise_creek_storm_in_progress', 'on') }}"
-      is_critical: "{{ storm and trigger.id == 'gauge' }}"
-      push_tag: "creek_watchdog_{{ trigger.entity_id.split('.')[1] }}"
+      is_critical: "{{ storm and trigger.id in ['gauge', 'storm'] }}"
+      push_tag: "creek_watchdog_{{ entity.split('.')[-1] }}"
+      # The gateway pins depth at its maximum once the water is inside the radar's 150 mm
+      # blanking zone, so a creek that has risen to the sensor looks exactly like a frozen
+      # reading. On 2026-12-28 this push blamed the radar while the creek was within a few
+      # inches of the bank. The raw distance is what tells the two apart. HA may show it in
+      # inches, hence the unit check. 150 is `blanking_mm` in the gateway config.
+      above_range: >-
+        {% set e = 'sensor.outside_creek_gateway_sensor_distance' %}
+        {{ entity in ['binary_sensor.outside_rate_of_rise_creek_stage_frozen',
+                      'binary_sensor.rate_of_rise_creek_stage_stale']
+           and is_state('binary_sensor.creek_telemetry_stale', 'off')
+           and states(e) | float(9999)
+               * (25.4 if state_attr(e, 'unit_of_measurement') == 'in' else 1) < 150 }}
+      depth: "{{ states('sensor.creek_gateway_creek_depth') | float(0) }}"
+      headline: >-
+        {% if above_range %}Creek above gauge range: at least {{ depth | round(1) }} in
+        {%- else %}Creek data problem: {{ what }}{% endif %}
       advice:
         binary_sensor.creek_telemetry_stale: >-
           No packets from the creek node. The node, the radio link or the gateway has
@@ -379,8 +430,17 @@ automation:
           and the Watch rules built on them are blind.
         binary_sensor.creek_node_pack_replace_now: >-
           The creek node's battery pack needs a visit.
+      # Bank top is 44.25 in above the creekbed (surveyed 2026-09-14).
       detail: >-
+        {% if above_range %}
+        The water is too close to the radar to measure, so the depth is stuck at its
+        maximum. The creek is at least {{ depth | round(1) }} in deep, no more than
+        {{ (44.25 - depth) | round(1) }} in below the top of the bank, and may still be
+        rising. Rate of rise reads 0 and means nothing. Go by eye, from a safe distance.
+        If the creek is plainly lower than that, the sensor is blocked or out of level.
+        {% else %}
         {{ advice.get(entity, 'Check the Operator tab.') }}
+        {% endif %}
         {% if entity == 'binary_sensor.outside_rate_of_rise_creek_stage_implausible' %}
         Reading: {{ states('sensor.creek_gateway_creek_depth') }} in.
         {% endif %}
@@ -390,12 +450,12 @@ automation:
       # A plain YAML anchor, not an action: living here under `variables:` rather than
       # as its own actions[] entry keeps it from being schema-validated (and rejected)
       # as an action in its own right — it has no `device_id`/`action` key of its own,
-      # only the two merged entries below do.
+      # only the merged entries below do.
       _watch_push_template: &watch_push
         domain: mobile_app
         type: notify
         continue_on_error: true
-        title: "{{ ('STORM — ' if storm else '') ~ 'Creek data problem: ' ~ what }}"
+        title: "{{ ('STORM — ' if storm else '') ~ headline }}"
         message: "{{ detail }}"
         data:
           tag: "{{ push_tag }}"
@@ -411,14 +471,30 @@ automation:
       - action: persistent_notification.create
         data:
           notification_id: "{{ push_tag }}"
-          title: "Creek data problem: {{ what }}"
+          title: "{{ headline }}"
           message: "{{ detail }}"
       - <<: *watch_push
         device_id: efa8fde8c961dd7d5c23feda71661457   # primary phone
-      - <<: *watch_push
-        device_id: add926d1f120f4aaba2565bf982c61b1   # second phone
+      # Blind during a storm: everyone else too, saying what it means for them rather than
+      # which part has failed.
+      - if:
+          - condition: template
+            value_template: "{{ is_critical }}"
+        then:
+          - <<: *watch_push
+            title: >-
+              STORM — {{ headline if above_range else 'Creek gauge is not working' }}
+            message: >-
+              {% if above_range %}
+              The water is higher than the gauge can measure and may still be rising.
+              {% else %}
+              The creek gauge cannot be relied on right now, so creek alerts may be late or
+              may not come at all.
+              {% endif %}
+              Check the creek by eye, from a safe distance.
+            device_id: add926d1f120f4aaba2565bf982c61b1   # second phone
 
-  # Recovery clears what the problem push left behind, on the dashboard and on the phones,
+  # Recovery clears what the problem push left behind, on the dashboard and on the phone,
   # so a fixed fault does not keep reading as a live one.
   - id: creek_data_watchdog_clear
     alias: "Creek: data problem cleared"
@@ -444,7 +520,7 @@ automation:
       # A plain YAML anchor, not an action: living here under `variables:` rather than
       # as its own actions[] entry keeps it from being schema-validated (and rejected)
       # as an action in its own right — it has no `device_id`/`action` key of its own,
-      # only the two merged entries below do.
+      # only the merged entries below do.
       _watch_clear_template: &watch_clear
         domain: mobile_app
         type: notify
@@ -488,6 +564,7 @@ automation:
           notification_id: "{{ push_tag }}"
       - <<: *watch_clear
         device_id: efa8fde8c961dd7d5c23feda71661457   # primary phone
+      # Clears a storm push if one was sent; does nothing, silently, if not.
       - <<: *watch_clear
         device_id: add926d1f120f4aaba2565bf982c61b1   # second phone
       - if:
@@ -501,5 +578,3 @@ automation:
           - delay: "00:00:15"
           - <<: *node_back
             device_id: efa8fde8c961dd7d5c23feda71661457   # primary phone
-          - <<: *node_back
-            device_id: add926d1f120f4aaba2565bf982c61b1   # second phone

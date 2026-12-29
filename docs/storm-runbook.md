@@ -24,10 +24,13 @@ What to do when a storm hits. Checklist form — meant to be readable on a phone
       re-arms itself on restart and after 2 h off, but check. To quiet the phones while
       working at the creek, use **Operator → Controls → Pause phone alerts (2 h)** — never
       switch the automation off. The pause ends by itself.
-- [ ] Data problems now **push to both phones** (telemetry stale, radar fault, stage
-      stale / frozen / implausible, rain sources, service stale) — critically if a storm is
-      open and the gauge is blind. If one arrives, the tiers above it are not trustworthy
-      until it clears.
+- [ ] Data problems **push to the operator's phone only** (telemetry stale, radar fault,
+      stage stale / frozen / implausible, rain sources, service stale) — critically if a
+      storm is open and the gauge is blind. If one arrives, the tiers above it are not
+      trustworthy until it clears. That one case, blind during a storm, **sounds every
+      phone**, in plain words, including when the gauge was already blind as the storm began.
+- [ ] **"Creek above gauge range"** is not a sensor fault: the water is too close to the
+      radar to measure. The depth shown is a minimum and rate of rise reads 0. Go by eye.
 - [ ] Open **Creek Flood Watch → Operator → Watchdogs**.
 - [ ] All watchdogs off? Good. If **Modeling service stale** or **Upstream PWS missing** is
       on, fix it now — a storm recorded with dark sources is a wasted storm, and the ML
@@ -179,7 +182,7 @@ caught at least one held-out positive.
   least 3 positives, AUC ≥ 0.80, hit rate ≥ 35 %, false-alarm rate ≤ 30 %, at least 2
   rises in the window and half of them warned ahead of (`READY_*` in `app/registry.py`).
   The Model review card lists every check in plain words, and `creek_warning.yaml` pushes
-  to the phones once per ready candidate. A model's probability can only *add* tiers,
+  to the operator's phone once per ready candidate. A model's probability can only *add* tiers,
   since stage, rate, rain and NWS rules run regardless, so a weak model costs false
   alarms, not missed floods.
   Ready still waits on you to press **Promote**, and it drives alerts only with

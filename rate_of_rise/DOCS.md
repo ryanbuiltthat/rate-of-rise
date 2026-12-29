@@ -56,6 +56,11 @@ Two things still need a **one-time** manual setup (they can't come from the add-
    `&creek_push`/`<<: *creek_push` pair is a plain YAML anchor — it shares the
    notification content so it's written once, not once per phone.
 
+   **Operator alerts go to the primary phone only:** data problems and their recovery, a
+   model candidate ready to promote, and a problem with the house flood sensor. Alerts
+   about water (tier changes, water at the house) go to every phone, and so does the gauge
+   going blind while a storm is open.
+
    `critical_from_tier` (in the automation's variables, near the top) sets which tier
    makes the push CRITICAL: at or above it, the push goes out on Android's
    `alarm_stream` channel, so it sounds at alarm volume through silent and vibrate and
@@ -289,7 +294,7 @@ Five guards stop it, all in `app/features.py` and `app/tiers.py`:
    alone raises Tier 3.
 4. **Impossible readings are withheld.** A rise faster than `max_stage_rise_in_min` from the
    last good reading is treated as a sensor fault, not a flood: `stage_ft` is withheld from the
-   tiers and *Creek Stage Implausible* turns on (and pushes to the phones). This is the
+   tiers and *Creek Stage Implausible* turns on (and pushes to the operator's phone). This is the
    2026-09-17 case — a cold radar answered 0, the gateway clamped it to 37.6 in, and stage
    alone raised Tier 4 on a dry day, on the first reading after a dropout. The baseline
    therefore survives dropouts. A jump that holds for 30 minutes is believed, so a real rise
@@ -315,8 +320,11 @@ case that must not.
 The dashboard's *Ingestion health* and *Watchdogs* cards make this visible: the node's link
 state, *Telemetry stale* (the packet counter), `sensor.rate_of_rise_creek_stage_age`, and the
 *Stage Stale*, *Stage Frozen* (same reading for 30 min while packets arrive — a radar that has
-stopped re-measuring) and *Stage Implausible* watchdogs. All of them push to the phones
-(`ha-packages/creek_node_health.yaml`), critically if a storm is open.
+stopped re-measuring) and *Stage Implausible* watchdogs. All of them push to the operator's phone
+(`ha-packages/creek_node_health.yaml`), critically and to every phone if a
+storm is open and the gauge is blind. When the reading is stuck because the water is inside
+the radar's 150 mm blanking zone, the push says "Creek above gauge range" with the minimum
+depth instead.
 
 ## Persistent storage
 
