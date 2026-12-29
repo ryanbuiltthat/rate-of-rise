@@ -415,9 +415,11 @@ def test_an_alert_left_off_is_re_armed():
 PRIMARY = "efa8fde8c961dd7d5c23feda71661457"
 
 # What each phone-pushing automation is for. A new one has to be put in a list here.
-OPERATOR_ONLY = {"creek_data_watchdog_push", "creek_data_watchdog_clear",
-                 "creek_candidate_ready", "creek_house_water_sensor_problem"}
-EVERY_PHONE = {"creek_tier_change", "creek_house_water_detected", "creek_house_water_cleared"}
+OPERATOR_ONLY = {"creek_candidate_ready", "creek_house_water_sensor_problem"}
+# Data problems are the operator's, except a gauge blind during a storm: see
+# test_only_a_gauge_blind_during_a_storm_reaches_every_phone.
+EVERY_PHONE = {"creek_data_watchdog_push", "creek_data_watchdog_clear",
+               "creek_tier_change", "creek_house_water_detected", "creek_house_water_cleared"}
 
 
 def _device_ids(node):
@@ -501,6 +503,28 @@ def test_a_frozen_reading_within_range_is_still_a_radar_problem():
         title, message, ok = _render_data_problem(FROZEN, distance, unit, depth="25.7")
         assert ok and title.startswith("Creek data problem"), title
         assert "stale value" in message
+
+
+def test_only_a_gauge_blind_during_a_storm_reaches_every_phone():
+    push = _health_automation("creek_data_watchdog_push")
+    others = {s["device_id"] for s in push_steps()} - {PRIMARY}
+    assert _device_ids([a for a in push["actions"] if "if" not in a]) == [PRIMARY]
+    branch = next(a for a in push["actions"] if "if" in a)
+    assert set(_device_ids(branch["then"])) == others
+    # is_critical itself (storm open and a gauge fault) is pinned below.
+    assert [c["value_template"] for c in branch["if"]] == ["{{ is_critical }}"]
+    env = jinja2.Environment()
+    for step in branch["then"]:
+        assert step["continue_on_error"] is True
+        assert "alarm_stream" in step["data"]["channel"]
+        for above, title, body in ((True, "STORM — Creek above gauge range", "higher than"),
+                                   (False, "STORM — Creek gauge is not working", "may not come")):
+            ctx = {"above_range": above, "headline": "Creek above gauge range"}
+            assert env.from_string(step["title"]).render(**ctx).strip() == title
+            assert body in env.from_string(step["message"]).render(**ctx)
+    # Whatever was sent is cleared from every phone on recovery.
+    clear = _health_automation("creek_data_watchdog_clear")
+    assert set(_device_ids([a for a in clear["actions"] if "if" not in a])) == others | {PRIMARY}
 
 
 def test_stage_stale_does_not_repeat_the_above_range_push():

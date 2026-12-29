@@ -58,7 +58,8 @@ Two things still need a **one-time** manual setup (they can't come from the add-
 
    **Operator alerts go to the primary phone only:** data problems and their recovery, a
    model candidate ready to promote, and a problem with the house flood sensor. Alerts
-   about water (tier changes, water at the house) go to every phone.
+   about water (tier changes, water at the house) go to every phone, and so does the gauge
+   going blind while a storm is open.
 
    `critical_from_tier` (in the automation's variables, near the top) sets which tier
    makes the push CRITICAL: at or above it, the push goes out on Android's
@@ -320,9 +321,10 @@ The dashboard's *Ingestion health* and *Watchdogs* cards make this visible: the 
 state, *Telemetry stale* (the packet counter), `sensor.rate_of_rise_creek_stage_age`, and the
 *Stage Stale*, *Stage Frozen* (same reading for 30 min while packets arrive — a radar that has
 stopped re-measuring) and *Stage Implausible* watchdogs. All of them push to the operator's phone
-(`ha-packages/creek_node_health.yaml`), critically if a storm is open. When the reading is
-stuck because the water is inside the radar's 150 mm blanking zone, the push says "Creek above
-gauge range" with the minimum depth instead.
+(`ha-packages/creek_node_health.yaml`), critically and to every phone if a
+storm is open and the gauge is blind. When the reading is stuck because the water is inside
+the radar's 150 mm blanking zone, the push says "Creek above gauge range" with the minimum
+depth instead.
 
 ## Persistent storage
 
