@@ -28,7 +28,7 @@ What to do when a storm hits. Checklist form — meant to be readable on a phone
       stage stale / frozen / implausible, rain sources, service stale) — critically if a
       storm is open and the gauge is blind. If one arrives, the tiers above it are not
       trustworthy until it clears. That one case, blind during a storm, **sounds every
-      phone**, in plain words.
+      phone**, in plain words, including when the gauge was already blind as the storm began.
 - [ ] **"Creek above gauge range"** is not a sensor fault: the water is too close to the
       radar to measure. The depth shown is a minimum and rate of rise reads 0. Go by eye.
 - [ ] Open **Creek Flood Watch → Operator → Watchdogs**.

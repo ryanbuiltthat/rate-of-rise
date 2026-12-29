@@ -333,6 +333,14 @@ automation:
         entity_id: binary_sensor.outside_rate_of_rise_creek_stage_implausible
         to: "on"
         id: gauge
+      # A storm opening while the gauge is already blind. That fault was pushed as an ordinary
+      # one when it began, before there was a storm to make it critical, so say it again.
+      # `from: "off"` keeps an HA or add-on restart mid-storm from repeating it.
+      - trigger: state
+        entity_id: binary_sensor.rate_of_rise_creek_storm_in_progress
+        from: "off"
+        to: "on"
+        id: storm
       # Rain inputs: not blinding on their own (the other gauge still reports), but a
       # storm recorded with one dark is a storm half-recorded.
       - trigger: state
@@ -351,6 +359,9 @@ automation:
     conditions:
       - condition: template
         value_template: "{{ not is_state('timer.creek_alerts_paused', 'active') }}"
+      # A storm opening with a working gauge is no data problem.
+      - condition: template
+        value_template: "{{ entity != '' }}"
       # Stage Stale follows Stage Frozen by half an hour when the depth is pinned at its
       # maximum. One "above gauge range" push is enough.
       - condition: template
@@ -358,11 +369,22 @@ automation:
           {{ not (above_range and entity == 'binary_sensor.rate_of_rise_creek_stage_stale'
                   and is_state('binary_sensor.outside_rate_of_rise_creek_stage_frozen', 'on')) }}
     variables:
-      entity: "{{ trigger.entity_id }}"
-      what: "{{ state_attr(trigger.entity_id, 'friendly_name') or trigger.entity_id }}"
+      # The fault being reported. When a storm opening is the trigger, the first gauge fault
+      # already on, most fundamental first; empty if there is none.
+      entity: >-
+        {% if trigger.id != 'storm' %}{{ trigger.entity_id }}
+        {%- else %}{% for f in ['binary_sensor.creek_telemetry_stale',
+                                'binary_sensor.creek_modeling_service_stale',
+                                'binary_sensor.outside_creek_gateway_creek_node_radar_fault',
+                                'binary_sensor.outside_rate_of_rise_creek_stage_implausible',
+                                'binary_sensor.outside_rate_of_rise_creek_stage_frozen',
+                                'binary_sensor.rate_of_rise_creek_stage_stale']
+                       if is_state(f, 'on') %}
+        {%- if loop.first %}{{ f }}{% endif %}{% endfor %}{% endif %}
+      what: "{{ state_attr(entity, 'friendly_name') or entity }}"
       storm: "{{ is_state('binary_sensor.rate_of_rise_creek_storm_in_progress', 'on') }}"
-      is_critical: "{{ storm and trigger.id == 'gauge' }}"
-      push_tag: "creek_watchdog_{{ trigger.entity_id.split('.')[1] }}"
+      is_critical: "{{ storm and trigger.id in ['gauge', 'storm'] }}"
+      push_tag: "creek_watchdog_{{ entity.split('.')[-1] }}"
       # The gateway pins depth at its maximum once the water is inside the radar's 150 mm
       # blanking zone, so a creek that has risen to the sensor looks exactly like a frozen
       # reading. On 2026-12-28 this push blamed the radar while the creek was within a few

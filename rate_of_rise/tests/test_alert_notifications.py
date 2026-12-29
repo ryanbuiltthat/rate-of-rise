@@ -451,13 +451,15 @@ def test_operator_alerts_reach_only_the_primary_phone_and_water_alerts_reach_all
 
 
 def _render_data_problem(entity, distance, unit="in", depth="37.5984268188477",
-                         telemetry_stale="off", frozen="on"):
-    """(title, message, announced) of the data-problem push for one HA state."""
+                         telemetry_stale="off", frozen="on", trigger_id="gauge",
+                         want=None):
+    """(title, message, announced), or the variables named in `want`, of the data-problem push for one HA state."""
     push = _health_automation("creek_data_watchdog_push")
     live = {"sensor.outside_creek_gateway_sensor_distance": distance,
             "sensor.creek_gateway_creek_depth": depth,
             "binary_sensor.creek_telemetry_stale": telemetry_stale,
             "binary_sensor.outside_rate_of_rise_creek_stage_frozen": frozen,
+            STORM: "on" if trigger_id == "storm" else "off",
             "timer.creek_alerts_paused": "idle"}
     env = jinja2.Environment()
 
@@ -467,7 +469,7 @@ def _render_data_problem(entity, distance, unit="in", depth="37.5984268188477",
         except ValueError:
             return default
     env.filters["float"] = to_float      # HA's: "unknown" gives the default
-    ctx = {"trigger": SimpleNamespace(entity_id=entity, id="gauge"),
+    ctx = {"trigger": SimpleNamespace(entity_id=entity, id=trigger_id),
            "states": lambda e: live.get(e, "unknown"),
            "is_state": lambda e, v: live.get(e) == v,
            "state_attr": lambda e, a: unit if a == "unit_of_measurement" else None}
@@ -477,6 +479,8 @@ def _render_data_problem(entity, distance, unit="in", depth="37.5984268188477",
             raw = {"True": True, "False": False}.get(raw, raw)
             raw = float(raw) if key == "depth" else raw
         ctx[key] = raw
+    if want:
+        return [ctx[k] for k in want]
     step = next(a for a in push["actions"] if "device_id" in a)
     ok = all(env.from_string(c["value_template"]).render(**ctx).strip() == "True"
              for c in push["conditions"])
@@ -486,6 +490,7 @@ def _render_data_problem(entity, distance, unit="in", depth="37.5984268188477",
 
 FROZEN = "binary_sensor.outside_rate_of_rise_creek_stage_frozen"
 STALE = "binary_sensor.rate_of_rise_creek_stage_stale"
+STORM = "binary_sensor.rate_of_rise_creek_storm_in_progress"
 
 
 def test_water_at_the_radar_is_reported_as_high_water_not_a_radar_fault():
@@ -527,6 +532,25 @@ def test_only_a_gauge_blind_during_a_storm_reaches_every_phone():
     assert set(_device_ids([a for a in clear["actions"] if "if" not in a])) == others | {PRIMARY}
 
 
+def test_a_storm_opening_on_a_blind_gauge_alerts_every_phone():
+    trig = next(t for t in _health_automation("creek_data_watchdog_push")["triggers"]
+                if t["entity_id"] == STORM)
+    assert (trig["id"], trig["from"], trig["to"]) == ("storm", "off", "on")
+    want = ("entity", "is_critical", "push_tag")
+    # Reported as the fault itself, under its own tag, so its recovery clears the push.
+    assert _render_data_problem(STORM, "17.8", telemetry_stale="on", trigger_id="storm",
+                                want=want) == [
+        "binary_sensor.creek_telemetry_stale", True, "creek_watchdog_creek_telemetry_stale"]
+    title, message, ok = _render_data_problem(STORM, "17.8", depth="25.7", trigger_id="storm")
+    assert ok and title.startswith("STORM — Creek data problem") and "stale value" in message
+    title, _, ok = _render_data_problem(STORM, "3.2", trigger_id="storm")
+    assert ok and title.startswith("STORM — Creek above gauge range")
+
+
+def test_a_storm_opening_on_a_working_gauge_says_nothing():
+    assert not _render_data_problem(STORM, "17.8", frozen="off", trigger_id="storm")[2]
+
+
 def test_stage_stale_does_not_repeat_the_above_range_push():
     assert not _render_data_problem(STALE, "3.2")[2]
     title, _, ok = _render_data_problem(STALE, "3.2", frozen="off")
@@ -556,7 +580,8 @@ def test_data_problems_reach_a_phone_not_just_the_dashboard():
                  "binary_sensor.creek_modeling_service_stale",
                  "binary_sensor.rate_of_rise_creek_upstream_data_missing"):
         assert must in watched, must
-    # Every watched entity has its own advice text.
+    # Every watched entity has its own advice text. The storm flag is not a fault itself.
+    watched.discard(STORM)
     assert watched <= set(push["variables"]["advice"]), watched - set(push["variables"]["advice"])
 
 
@@ -571,6 +596,7 @@ def test_a_data_problem_is_critical_only_for_a_blind_gauge_during_a_storm():
     assert render(True, "gauge") == "True"
     assert render(False, "gauge") == "False"
     assert render(True, "rain") == "False"
+    assert render(True, "storm") == "True"
     for step in (a for a in push["actions"] if "device_id" in a):
         assert "alarm_stream" in step["data"]["channel"]
         assert "Creek Watch" in step["data"]["channel"], "no new channel names"
