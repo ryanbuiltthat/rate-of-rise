@@ -105,9 +105,9 @@ automation:
     # Always armed after a restart, whatever state it was left in. Turned off by hand, it is
     # also turned back on after 2 h by creek_alert_rearm below.
     initial_state: true
-    # A held drop is a 15-minute delay; any new tier change must cancel it and be handled
-    # at once. `restart` does exactly that — `single` would drop the new change while the
-    # delay ran, and `queued` would make an escalation wait behind it.
+    # A held drop is a 15-minute delay; a rise must cancel it and be handled at once. `restart` does exactly that — `single` would drop the rise while the
+    # delay ran, and `queued` would make it wait behind the delay. Updates that must NOT
+    # cancel a hold are stopped in `conditions`, which run before the restart.
     mode: restart
     variables:
       # ======================= CONFIGURE NOTIFICATIONS HERE =======================
@@ -159,6 +159,17 @@ automation:
       # 5-minute poll and straight back down makes one alarm, not an alarm and then an
       # all-clear a few minutes later. Rises are never held.
       hold_drop: "{{ from_trigger and tier < last_notified }}"
+      # A hold already running for this drop. The trigger also fires when only an attribute
+      # changes, and `why` carries the live stage, so nearly every poll fires it. Letting
+      # those restart the hold kept it from ever ending: on 2026-12-29 an Emergency that had
+      # fallen to Warning was still the last tier announced 40 min later, so a climb back to
+      # Emergency would have been silent. With no hold running (a reload cancels it), any
+      # update may start one.
+      hold_running: >-
+        {{ hold_drop and this is defined and this is not none
+           and this.attributes.get('current', 0) | int(0) > 0
+           and (trigger.from_state is none
+                or trigger.from_state.state | int(-1) < last_notified) }}
       is_critical: "{{ tier >= critical_from_tier }}"
       push_title: >-
         {{ 'Creek all-clear' if tier == 0
@@ -185,7 +196,7 @@ automation:
         value_template: >
           {{ not from_trigger
              or (trigger.to_state.state not in ['unknown', 'unavailable']
-                 and tier != last_notified) }}
+                 and tier != last_notified and not hold_running) }}
     actions:
       - delay: "{{ '00:15:00' if hold_drop else '00:00:00' }}"
       # After a hold, describe the creek as it is NOW, not as it was 15 min ago.
@@ -240,9 +251,11 @@ automation:
               # A critical alert stays put until acknowledged; lower tiers behave like any
               # other notification.
               sticky: "{{ 'true' if is_critical else 'false' }}"
-      # A held drop is announced only if it is still a drop.
+      # A held drop is announced only if it is still a drop. An add-on that stopped during
+      # the hold reads as tier 0 here, and must not be announced as an all-clear.
       - condition: template
-        value_template: "{{ not hold_drop or tier < last_notified }}"
+        value_template: >-
+          {{ not hold_drop or (is_number(states(alert_entity)) and tier < last_notified) }}
       - action: input_number.set_value
         target:
           entity_id: input_number.creek_last_notified_tier
