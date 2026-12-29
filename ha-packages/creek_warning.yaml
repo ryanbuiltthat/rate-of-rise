@@ -105,9 +105,10 @@ automation:
     # Always armed after a restart, whatever state it was left in. Turned off by hand, it is
     # also turned back on after 2 h by creek_alert_rearm below.
     initial_state: true
-    # A held drop is a 15-minute delay; a rise must cancel it and be handled at once. `restart` does exactly that — `single` would drop the rise while the
-    # delay ran, and `queued` would make it wait behind the delay. Updates that must NOT
-    # cancel a hold are stopped in `conditions`, which run before the restart.
+    # A held drop is a 15-minute delay; a rise must cancel it and be handled at once.
+    # `restart` does exactly that — `single` would drop the rise while the delay ran, and
+    # `queued` would make it wait behind the delay. Updates that must NOT cancel a hold are
+    # stopped in `conditions`, which run before the restart.
     mode: restart
     variables:
       # ======================= CONFIGURE NOTIFICATIONS HERE =======================
